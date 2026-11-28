@@ -44,10 +44,16 @@ Open `https://your-app.onrender.com/admin`. In Settings you can change the app n
 
 You get an alert for: new user, successful deposit, deposit needing manual review, new withdrawal request, new support ticket, live chat message (at most one every 5 minutes per chat), match full, and match auto-cancelled.
 
-## Features
-**User app:** login and signup • home with banners, announcement and quick actions • daily reward • promo codes • referral • games and matches (countdown, room ID after joining, slot or team position selection) • wallet (deposit / win / bonus) • add cash through ZapUPI with bonus preview • withdraw (fee and daily limit) • leaderboard (weekly / monthly / all time) • statistics • profile • notifications and push • support tickets and live chat • rules, FAQ, about and terms.
+## Push notifications
+- Phone alerts use Web Push. VAPID keys are created automatically and stored in Redis, so no setup is needed.
+- New users see an "Allow notifications" popup on their first visit. Users can also switch it on or off in **Menu → Push notifications**.
+- Admin → Settings has a master switch (**Push notifications enabled**). The user detail window shows how many devices a user has registered.
+- Phone alerts need HTTPS. On iPhone they only work after the app is added to the Home Screen.
 
-**Admin:** dashboard with 7-day chart and KPIs • maintenance toggle • bonus to all users • matches (create, edit, duplicate, room, start, result, cancel and refund) • match view (room update, messages, slot map, move and kick with refund) • daily auto-match schedules • games • users (search, details, balance adjustment with reason, ban, reset password, CSV) • withdrawals (approve / reject, CSV) • deposits (re-check gateway, manual approve) • promo codes • support tickets • notifications • settings (bonus tiers, banners, images, content pages) • activity log • Telegram alerts.
+## Features
+**User app:** login and signup • home with banners, announcement and quick actions • daily reward • promo codes • referral • games and matches (countdown, room ID after joining, slot or team position selection) • wallet (deposit / win / bonus) with full transaction history (All / Credit / Debit) • add cash through ZapUPI with bonus preview • withdraw (fee and daily limit) • leaderboard (weekly / monthly / all time) • statistics • profile • notifications and push • support tickets and live chat • rules, FAQ, about and terms.
+
+**Admin:** dashboard with 7-day chart and KPIs • maintenance toggle • bonus to all users • matches (create, edit, duplicate, room, start, result, cancel and refund) • match view (registered players list, room update, messages, slot map, move and kick with refund) • daily auto-match schedules • games • users (search, details with full transaction history and CSV download, balance adjustment with reason, ban, reset password, CSV) • withdrawals (approve / reject, CSV) • deposits (re-check gateway, manual approve) • promo codes • support tickets • notifications • settings (bonus tiers, banners, images, content pages) • activity log • Telegram alerts.
 
 ## Security and reliability
 - Rate limits on login, signup and admin login, and on deposit, withdraw, promo, daily reward, join and upload.

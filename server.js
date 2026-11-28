@@ -128,7 +128,7 @@ async function sendAll(targets, payload) {
   });
 }
 function queuePush(to, title, body, image) {
-  if (!pushReady || !db) return 0;
+  if (!pushReady || !db || db.settings.pushEnabled === false) return 0;
   const targets = pushTargets(to); if (!targets.length) return 0;
   const logo = db.settings.logo || '', img = String(image || '');
   const payload = JSON.stringify({ title: String(title || db.settings.appName).slice(0, 80), body: String(body || '').slice(0, 220), url: '/', icon: /^https:\/\//.test(logo) ? logo : '', image: /^https:\/\//.test(img) ? img : '' });
@@ -242,7 +242,7 @@ app.get('/api/me', wrap(async (req, res) => res.json(pub(user(req)))));
 // ====== PUBLIC / HOME ======
 app.get('/api/settings', wrap(async (req, res) => {
   const s = db.settings;
-  res.json({ maintenance: s.maintenance, maintenanceMsg: s.maintenanceMsg, banners: s.banners, images: s.images || {}, dailyReward: s.dailyReward, withdrawFee: s.withdrawFee, rules: s.rules, telegram: s.telegram, whatsapp: s.whatsapp, appName: s.appName, logo: s.logo, announcement: s.announcement, depositBonus: s.depositBonus, minDeposit: s.minDeposit, maxDeposit: s.maxDeposit, minWithdraw: s.minWithdraw, referrerBonus: s.referrerBonus, signupBonus: s.signupBonus, referralMinEntry: s.referralMinEntry, about: s.about, faq: s.faq, terms: s.terms, privacy: s.privacy, contact: s.contact });
+  res.json({ maintenance: s.maintenance, maintenanceMsg: s.maintenanceMsg, banners: s.banners, images: s.images || {}, dailyReward: s.dailyReward, withdrawFee: s.withdrawFee, rules: s.rules, telegram: s.telegram, whatsapp: s.whatsapp, appName: s.appName, pushEnabled: s.pushEnabled !== false, logo: s.logo, announcement: s.announcement, depositBonus: s.depositBonus, minDeposit: s.minDeposit, maxDeposit: s.maxDeposit, minWithdraw: s.minWithdraw, referrerBonus: s.referrerBonus, signupBonus: s.signupBonus, referralMinEntry: s.referralMinEntry, about: s.about, faq: s.faq, terms: s.terms, privacy: s.privacy, contact: s.contact });
 }));
 
 app.get('/api/games', wrap(async (req, res) => {
@@ -270,6 +270,13 @@ app.get('/api/match/:id', wrap(async (req, res) => {
   res.json(matchView(m, u));
 }));
 
+// Registered players of a match (team, position, in-game name and ID)
+app.get('/api/match/:id/joinings', wrap(async (req, res) => {
+  const u = user(req), m = db.matches.find(x => x.id === req.params.id); if (!m) fail('Match not found', 404);
+  const rows = db.joins.filter(j => j.matchId === m.id).sort((a, b) => (a.slot || 0) - (b.slot || 0) || (a.pos || 0) - (b.pos || 0))
+    .map(j => ({ team: j.slot || 0, pos: String.fromCharCode(65 + (j.pos || 0)), ign: j.ign || '', gid: j.gid || '', mine: j.uid === u.id }));
+  res.json({ id: m.id, title: m.title, rows });
+}));
 app.post('/api/join', wrap(async (req, res) => {
   const u = user(req);
   const m = db.matches.find(x => x.id === req.body.matchId);
@@ -352,6 +359,10 @@ app.get('/api/wallet', wrap(async (req, res) => {
   res.json({ ...pub(u), history: db.txns.filter(t => t.uid === u.id).slice(0, 50), deposits: db.deposits.filter(d => d.uid === u.id).slice(-30).reverse(), withdrawals: db.withdrawals.filter(w => w.uid === u.id).slice(-30).reverse() });
 }));
 
+app.get('/api/transactions', wrap(async (req, res) => {
+  const u = user(req), t = String(req.query.type || '');
+  res.json(db.txns.filter(x => x.uid === u.id && (t === 'debit' ? x.type === 'debit' : t === 'credit' ? x.type !== 'debit' : true)).slice(0, 200));
+}));
 app.get('/api/notifications', wrap(async (req, res) => { const u = user(req); res.json(db.notices.filter(n => !n.to || n.to.includes(u.id)).slice(0, 50)); }));
 
 // ====== PUSH SUBSCRIPTIONS ======
@@ -507,7 +518,7 @@ app.get('/api/admin/stats', wrap(async (req, res) => {
   admin(req);
   res.json({ dbKB: Math.round(JSON.stringify(db).length / 1024), banned: Object.values(db.users).filter(u => u.banned).length, liabilities: Object.values(db.users).reduce((a, u) => a + u.win + u.dep + u.bonus, 0), pendingDeposits: db.deposits.filter(d => d.status === 'pending').length, pushUsers: Object.values(db.users).filter(u => u.push && u.push.length).length, openTickets: db.tickets.filter(t => t.status === 'open').length, users: Object.keys(db.users).length, matches: db.matches.length, pendingWithdraw: db.withdrawals.filter(w => w.status === 'pending').length, depositTotal: db.deposits.filter(d => d.status === 'approved').reduce((a, d) => a + d.amount, 0), withdrawTotal: db.withdrawals.filter(w => w.status === 'approved').reduce((a, d) => a + d.amount, 0) });
 }));
-app.get('/api/admin/users', wrap(async (req, res) => { admin(req); res.json(Object.values(db.users).map(u => ({ ...pub(u), banned: !!u.banned, createdAt: u.createdAt }))); }));
+app.get('/api/admin/users', wrap(async (req, res) => { admin(req); res.json(Object.values(db.users).map(u => ({ ...pub(u), banned: !!u.banned, createdAt: u.createdAt, push: (u.push || []).length }))); }));
 app.post('/api/admin/user/:id', wrap(async (req, res) => {
   admin(req);
   const u = db.users[req.params.id]; if (!u) fail('No user', 404);
@@ -697,6 +708,7 @@ app.post('/api/admin/settings', wrap(async (req, res) => {
   ['appName', 'logo', 'announcement', 'maintenanceMsg', 'rules', 'telegram', 'whatsapp', 'about', 'faq', 'terms', 'privacy', 'contact'].forEach(k => { if (typeof s[k] === 'string') db.settings[k] = s[k]; });
   ['dailyReward', 'withdrawFee', 'maxWithdrawPerDay', 'signupBonus', 'referrerBonus', 'referralMinEntry', 'minDeposit', 'maxDeposit', 'minWithdraw'].forEach(k => { if (s[k] !== undefined) db.settings[k] = num(s[k]); });
   if (typeof s.maintenance === 'boolean') db.settings.maintenance = s.maintenance;
+  if (typeof s.pushEnabled === 'boolean') db.settings.pushEnabled = s.pushEnabled;
   if (s.images && typeof s.images === 'object') { const o = {}; ['loginBg','addCash','refer','promo','wallet','profile','paid','free'].forEach(k => { if (typeof s.images[k] === 'string' && s.images[k].length < 600) o[k] = s.images[k].trim(); }); db.settings.images = o; }
   if (Array.isArray(s.banners)) db.settings.banners = s.banners.filter(b => b && b.img).slice(0, 10);
   if (Array.isArray(s.depositBonus)) db.settings.depositBonus = s.depositBonus.map(x => ({ dep: num(x.dep), bonus: num(x.bonus) }));
@@ -741,10 +753,6 @@ app.post('/api/promo', wrap(async (req, res) => {
   if (p.maxUses && p.used.length >= p.maxUses) fail('Code limit reached');
   p.used.push(u.id); u.bonus += num(p.bonus); tx(u, 'credit', 'bonus', num(p.bonus), 'Promo ' + code); await save();
   res.json({ ok: true, bonus: p.bonus, user: pub(u) });
-}));
-app.get('/api/match/:id', wrap(async (req, res) => {
-  const u = user(req); const m = db.matches.find(x => x.id === req.params.id); if (!m) fail('Not found', 404);
-  res.json({ ...matchView(m, u), players: db.joins.filter(j => j.matchId === m.id).map(j => j.ign) });
 }));
 app.get('/api/stats', wrap(async (req, res) => {
   const u = user(req); const wins = db.txns.filter(t => t.uid === u.id && t.type === 'prize').length;
@@ -816,7 +824,7 @@ app.get('/api/admin/chart', wrap(async (req, res) => {
 }));
 app.get('/api/admin/user/:id/detail', wrap(async (req, res) => {
   admin(req); const u = db.users[req.params.id]; if (!u) fail('No user', 404);
-  res.json({ ...pub(u), banned: !!u.banned, referredBy: db.users[u.referredBy]?.username || null, referrals: Object.values(db.users).filter(x => x.referredBy === u.id).map(x => x.username), txns: db.txns.filter(t => t.uid === u.id).slice(0, 30), deposits: db.deposits.filter(d => d.uid === u.id), withdrawals: db.withdrawals.filter(w => w.uid === u.id) });
+  res.json({ ...pub(u), banned: !!u.banned, referredBy: db.users[u.referredBy]?.username || null, referrals: Object.values(db.users).filter(x => x.referredBy === u.id).map(x => x.username), push: (u.push || []).length, txns: db.txns.filter(t => t.uid === u.id).slice(0, 300), deposits: db.deposits.filter(d => d.uid === u.id), withdrawals: db.withdrawals.filter(w => w.uid === u.id) });
 }));
 app.post('/api/admin/user/:id/password', wrap(async (req, res) => {
   admin(req); const u = db.users[req.params.id]; if (!u) fail('No user', 404);
