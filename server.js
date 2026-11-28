@@ -7,7 +7,7 @@ const { Redis } = require('@upstash/redis');
 let webpush = null;
 try { webpush = require('web-push'); } catch { console.warn('!!! web-push package missing: push notifications disabled (run npm install) !!!'); }
 
-// ====== ENV (Render me set karo) ======
+// ====== ENV (set these on Render) ======
 // UPSTASH_REDIS_REST_URL, UPSTASH_REDIS_REST_TOKEN
 // JWT_SECRET, ADMIN_USER, ADMIN_PASS
 // ZAPUPI_KEY (your zap_key), BASE_URL (e.g. https://yourapp.onrender.com, no trailing slash)
@@ -50,11 +50,11 @@ const DEFAULT = () => ({
   matches: [], joins: [], deposits: [], withdrawals: [], txns: [], notices: [], promos: [], tickets: [], logs: [], schedules: [],
   adminPush: [], adminAlerts: [],
   settings: {
-    appName: 'Arena Battle', logo: '', announcement: 'Welcome! Fair play karo.',
+    appName: 'WolfClash', logo: '', announcement: 'Welcome! Play fair.',
     signupBonus: 0, referrerBonus: 0, referralMinEntry: 0,
     minDeposit: 10, maxDeposit: 1000, minWithdraw: 50,
     depositBonus: [{ dep: 50, bonus: 10 }, { dep: 100, bonus: 20 }, { dep: 200, bonus: 40 }, { dep: 300, bonus: 50 }, { dep: 500, bonus: 100 }],
-    maintenance: false, maintenanceMsg: 'Under maintenance. Thodi der baad aao.', banners: [], images: {}, dailyReward: 1, withdrawFee: 0, maxWithdrawPerDay: 1, rules: '1. Hacks/teaming not allowed.\n2. Room ID match se pehle milega.\n3. Admin ka decision final.', telegram: '', whatsapp: '', about: 'About us', faq: 'FAQ', terms: 'Terms & Conditions', privacy: 'Privacy Policy', contact: 'support@example.com'
+    maintenance: false, maintenanceMsg: 'Under maintenance. Please check back shortly.', banners: [], images: {}, dailyReward: 1, withdrawFee: 0, maxWithdrawPerDay: 1, rules: '1. Hacks and teaming are not allowed.\n2. The room ID is shared shortly before the match.\n3. The admin’s decision is final.', telegram: '', whatsapp: '', about: 'About us', faq: 'FAQ', terms: 'Terms & Conditions', privacy: 'Privacy Policy', contact: 'support@example.com'
   }
 });
 
@@ -137,17 +137,29 @@ function queuePush(to, title, body, image) {
 }
 
 const fT = t => new Date(t).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
-// Admin ko alert: panel me list (db.adminAlerts) + registered admin devices par push
+// ====== TELEGRAM ALERTS (set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID on Render) ======
+const TG_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '', TG_CHAT = process.env.TELEGRAM_CHAT_ID || '';
+if (!TG_TOKEN || !TG_CHAT) console.warn('!!! TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set: Telegram alerts are DISABLED !!!');
+async function tgSend(text) {
+  if (!TG_TOKEN || !TG_CHAT) return { ok: false, error: 'Telegram is not configured (set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID)' };
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${TG_TOKEN}/sendMessage`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(8000),
+      body: JSON.stringify({ chat_id: TG_CHAT, text: String(text).slice(0, 3500), disable_web_page_preview: true })
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) { console.warn('Telegram failed:', j.description || r.status); return { ok: false, error: j.description || 'HTTP ' + r.status }; }
+    return { ok: true };
+  } catch (e) { console.warn('Telegram failed:', e.message); return { ok: false, error: e.message }; }
+}
+const tg = text => { tgSend(text); }; // fire and forget, never blocks or breaks a request
+// Admin alert: saved in the panel list (db.adminAlerts) and sent to Telegram
 function adminNotify(title, body) {
   db.adminAlerts = db.adminAlerts || [];
   db.adminAlerts.unshift({ id: uid(), title, body, at: Date.now() });
   db.adminAlerts = db.adminAlerts.slice(0, 100);
-  if (!pushReady) return 0;
-  const targets = (db.adminPush || []).map(s => ({ uid: '__admin', sub: s }));
-  if (!targets.length) return 0;
-  const payload = JSON.stringify({ title: String(title).slice(0, 80), body: String(body).slice(0, 220), url: '/admin', icon: '', image: '' });
-  setImmediate(() => sendAll(targets, payload).catch(e => console.error('admin push error', e.message)));
-  return targets.length;
+  tg(title + '\n' + body);
+  return 0;
 }
 
 const app = express();
@@ -212,6 +224,7 @@ app.post('/api/signup', wrap(async (req, res) => {
   if (sb > 0 && u.referredBy) { u.bonus += sb; tx(u, 'credit', 'bonus', sb, 'Register bonus'); }
   db.users[u.id] = u;
   await save();
+  tg(`🆕 New user: ${u.username}` + (u.referredBy ? ' (referred)' : '') + `\nTotal users: ${Object.keys(db.users).length}`);
   res.json({ token: jwt.sign({ id: u.id }, JWT_SECRET, { expiresIn: '60d' }), user: pub(u) });
 }));
 
@@ -233,7 +246,7 @@ app.get('/api/settings', wrap(async (req, res) => {
 }));
 
 app.get('/api/games', wrap(async (req, res) => {
-  res.json(db.games.map(g => ({ ...g, count: db.matches.filter(m => m.gameId === g.id && m.status === 'upcoming').length })));
+  res.json(db.games.map(g => ({ ...g, count: db.matches.filter(m => m.gameId === g.id && m.status === 'upcoming').length, paidCount: db.matches.filter(m => m.gameId === g.id && m.status === 'upcoming' && num(m.fee) > 0).length, freeCount: db.matches.filter(m => m.gameId === g.id && m.status === 'upcoming' && !(num(m.fee) > 0)).length })));
 }));
 
 const roomOpen = m => m.status === 'ongoing' || !m.roomShowMins || Date.now() >= m.time - m.roomShowMins * 6e4;
@@ -263,33 +276,33 @@ app.post('/api/join', wrap(async (req, res) => {
   if (!m || m.status !== 'upcoming') fail('Match not available');
   if (m.regDeadline && Date.now() > m.regDeadline) fail('Registration is closed');
   const sz = sizeOf(m);
-  // seats: [{slot,pos,ign}] — Duo/Squad me ek user apni team ki 1..N seats ek saath le sakta hai (purana single slot/pos/ign format bhi chalta hai)
+  // seats: [{slot,pos,ign}] — in Duo/Squad one user can take 1..N seats of their team at once (the old single slot/pos/ign format still works)
   const seats = (Array.isArray(req.body.seats) && req.body.seats.length ? req.body.seats : [{ slot: req.body.slot, pos: req.body.pos, ign: req.body.ign }])
     .slice(0, 8).map(s => ({ slot: Math.floor(num(s && s.slot)), pos: Math.floor(num(s && s.pos)), ign: String((s && s.ign) || '').trim().slice(0, 30), gid: String((s && s.gid) || '').replace(/\D/g, '').slice(0, 15) }));
   const joined = db.joins.filter(j => j.matchId === m.id), mine = joined.filter(j => j.uid === u.id);
   if (mine.length && sz === 1) fail('Already joined');
-  if (mine.length + seats.length > sz) fail(mine.length ? 'Aapki team ki seats already book hain' : `${m.type} me maximum ${sz} seat le sakte ho`);
+  if (mine.length + seats.length > sz) fail(mine.length ? 'Your team’s seats are already booked' : `In ${m.type} you can take at most ${sz} seat(s)`);
   const team = mine.length ? mine[0].slot : seats[0].slot;
   const usedPos = new Set();
   for (const s of seats) {
     if (!s.ign) fail('In-game name required');
-    if (s.slot < 1 || s.slot > m.slots || s.pos < 0 || s.pos >= sz) fail('Pehle slot choose karo');
-    if (s.slot !== team) fail('Saari seats ek hi team ki honi chahiye');
-    if (usedPos.has(s.pos)) fail('Ek hi seat do baar select hui hai');
+    if (s.slot < 1 || s.slot > m.slots || s.pos < 0 || s.pos >= sz) fail('Choose a slot first');
+    if (s.slot !== team) fail('All seats must belong to the same team');
+    if (usedPos.has(s.pos)) fail('The same seat was selected twice');
     usedPos.add(s.pos);
-    if (joined.some(j => j.slot === s.slot && j.pos === s.pos)) fail('Ye slot abhi kisi ne le liya, dusra chuno');
+    if (joined.some(j => j.slot === s.slot && j.pos === s.pos)) fail('This slot was just taken, please choose another');
   }
   if (joined.length + seats.length > m.slots * sz) fail('Joining full');
   const unit = num(m.fee), fee = unit * seats.length;
-  if (total(u) < fee) fail('Insufficient balance. Recharge karo.');
+  if (total(u) < fee) fail('Insufficient balance. Please add cash.');
   let rem = fee;
   for (const w of ['dep', 'bonus', 'win']) { const t = Math.min(u[w], rem); if (t > 0) { u[w] -= t; rem -= t; tx(u, 'debit', w, t, 'Joined ' + m.title + (seats.length > 1 ? ` (${seats.length} seats)` : '')); } }
   seats.forEach(s => db.joins.push({ id: uid(), matchId: m.id, uid: u.id, ign: s.ign, gid: s.gid, slot: s.slot, pos: s.pos, at: Date.now() }));
   if (!u.ign) u.ign = seats[0].ign;
   if (!mine.length) u.matches++;
-  if (joined.length + seats.length >= m.slots * sz && !m.fullNotified) { // match full: admin ko alert
+  if (joined.length + seats.length >= m.slots * sz && !m.fullNotified) { // match full: alert the admin
     m.fullNotified = true;
-    adminNotify('Match FULL ✅: ' + m.title, `${m.title} (${fT(m.time)}) full ho gaya (${m.slots * sz}/${m.slots * sz}). Room ID/password dene ke liye ready raho.`);
+    adminNotify('Match FULL ✅: ' + m.title, `${m.title} (${fT(m.time)}) is full (${m.slots * sz}/${m.slots * sz}). Get the room ID and password ready.`);
     log('Match full: ' + m.title);
   }
   // referral reward on first paid match
@@ -305,14 +318,14 @@ app.post('/api/join', wrap(async (req, res) => {
 app.post('/api/change-slot', wrap(async (req, res) => {
   const u = user(req); const m = db.matches.find(x => x.id === req.body.matchId);
   if (!m || m.status !== 'upcoming') fail('Match not available');
-  const mine = db.joins.filter(j => j.matchId === m.id && j.uid === u.id); if (!mine.length) fail('Pehle join karo');
+  const mine = db.joins.filter(j => j.matchId === m.id && j.uid === u.id); if (!mine.length) fail('Join the match first');
   const sz = sizeOf(m), slot = Math.floor(num(req.body.slot)), pos = Math.floor(num(req.body.pos));
-  if (mine.length > 1) { // multi-seat: poori team ek saath nayi team me jaati hai (A,B.. wahi rehte hain)
-    if (slot < 1 || slot > m.slots) fail('Slot choose karo');
+  if (mine.length > 1) { // multi-seat: the whole team moves together to the new team (A, B, … stay the same)
+    if (slot < 1 || slot > m.slots) fail('Choose a slot');
     if (mine.some(me => db.joins.some(j => j.matchId === m.id && j.slot === slot && j.pos === me.pos && !mine.includes(j)))) fail('Slot already booked');
     mine.forEach(me => { me.slot = slot; });
   } else {
-    if (slot < 1 || slot > m.slots || pos < 0 || pos >= sz) fail('Slot choose karo');
+    if (slot < 1 || slot > m.slots || pos < 0 || pos >= sz) fail('Choose a slot');
     if (db.joins.some(j => j.matchId === m.id && j.slot === slot && j.pos === pos)) fail('Slot already booked');
     mine[0].slot = slot; mine[0].pos = pos;
   }
@@ -351,7 +364,6 @@ app.post('/api/push/subscribe', wrap(async (req, res) => {
   Object.values(db.users).forEach(x => { if (x.push) x.push = x.push.filter(p => p.endpoint !== s.endpoint); }); // a device belongs to ONE account
   u.push = (u.push || []).concat({ endpoint: s.endpoint, keys: { p256dh: s.keys.p256dh.slice(0, 200), auth: s.keys.auth.slice(0, 100) }, at: Date.now() }).slice(-5);
   await save();
-  if (!had) webpush.sendNotification(u.push[u.push.length - 1], JSON.stringify({ title: 'Notifications ON 🔔', body: 'Ab match room, result aur wallet updates yahin milenge.', url: '/', icon: '', image: '' })).catch(() => {});
   res.json({ ok: true });
 }));
 app.post('/api/push/unsubscribe', wrap(async (req, res) => {
@@ -424,6 +436,7 @@ async function settleDeposit(d) {
     if (!u || !isFinite(gAmt) || !isFinite(gPaid) || Math.abs(gAmt - d.amount) > 0.001 || gPaid + 0.001 < d.amount || dupTxn) {
       d.status = 'review'; d.note = `Gateway said ${o.amount}/${o.pay_amount}, expected ${d.amount}${dupTxn ? ' (duplicate txn)' : ''}`;
       console.error('Deposit needs manual review:', d.id, d.note); log('Deposit flagged for review ' + d.id);
+      tg(`⚠️ Deposit needs manual review\nOrder: ${d.id}\nUser: ${u ? u.username : d.uid}\nAmount: ₹${d.amount}\n${d.note}`);
       await save(); return d;
     }
     u.dep += d.amount; tx(u, 'credit', 'dep', d.amount, 'Deposit of orderId: ' + d.id);
@@ -431,6 +444,7 @@ async function settleDeposit(d) {
     if (b > 0) { u.bonus += b; tx(u, 'credit', 'bonus', b, 'Deposit bonus'); }
     d.status = 'approved'; d.txnId = txn; d.utr = String(o.utr || '').slice(0, 40); d.paidAt = Date.now();
     notify([u.id], 'Deposit successful ✅', `₹${d.amount} added to your wallet` + (b > 0 ? ` + ₹${b} bonus` : ''));
+    tg(`💰 Deposit successful\nUser: ${u.username}\nAmount: ₹${d.amount}` + (b > 0 ? ` (+₹${b} bonus)` : '') + `\nOrder: ${d.id}`);
     await save();
   } else if (st === 'failed' && d.status === 'pending') { d.status = 'failed'; await save(); }
   return d;
@@ -468,16 +482,17 @@ app.post('/api/withdraw', wrap(async (req, res) => {
   const amount = Math.floor(num(req.body.amount));
   const method = String(req.body.method || 'UPI').slice(0, 20);
   const upi = String(req.body.upi || '').trim().slice(0, 60);
-  if (!/^[\w.\-]{2,}@[\w]{2,}$/.test(upi)) fail('Valid UPI ID daalo');
+  if (!/^[\w.\-]{2,}@[\w]{2,}$/.test(upi)) fail('Enter a valid UPI ID');
   if (amount < db.settings.minWithdraw) fail('Minimum withdraw ₹' + db.settings.minWithdraw);
-  if (amount > u.win) fail('Win balance kam hai');
-  if (db.withdrawals.some(w => w.uid === u.id && w.status === 'pending')) fail('Ek request pending hai');
+  if (amount > u.win) fail('Win balance is too low');
+  if (db.withdrawals.some(w => w.uid === u.id && w.status === 'pending')) fail('You already have a pending request');
   const today = new Date().toDateString();
   if (db.withdrawals.filter(w => w.uid === u.id && new Date(w.at).toDateString() === today && w.status !== 'rejected').length >= num(db.settings.maxWithdrawPerDay, 1)) fail('Daily withdraw limit reached');
   const fee = Math.round(amount * num(db.settings.withdrawFee)) / 100;
   u.win -= amount; tx(u, 'debit', 'win', amount, 'Withdraw request');
   db.withdrawals.push({ id: Math.floor(1e4 + Math.random() * 9e4), uid: u.id, username: u.username, method, upi, amount, fee, payout: amount - fee, status: 'pending', at: Date.now() });
   await save();
+  tg(`💸 New withdrawal request\nUser: ${u.username}\nAmount: ₹${amount} (fee ₹${fee}, pay ₹${amount - fee})\nUPI: ${upi}`);
   res.json({ ok: true, user: pub(u) });
 }));
 
@@ -531,7 +546,7 @@ app.post('/api/admin/match', wrap(async (req, res) => {
     ...(b.roomShowMins !== undefined ? { roomShowMins: Math.max(0, Math.floor(num(b.roomShowMins))) } : {}), roomId: b.roomId || '', roomPass: b.roomPass || '', rankPrizes: (Array.isArray(b.rankPrizes) ? b.rankPrizes : []).map(x => num(x)).filter(x => x > 0).slice(0, 50), splitPrize: !!b.splitPrize };
   if (b.id) { const m = db.matches.find(x => x.id === b.id); if (!m) fail('No match', 404);
     const nsz = SZ[data.type] || 1;
-    if (db.joins.some(j => j.matchId === m.id && (j.slot > data.slots || j.pos >= nsz))) fail('Kuch players ke slots nayi setting se bahar hain — pehle unhe Move/Kick karo');
+    if (db.joins.some(j => j.matchId === m.id && (j.slot > data.slots || j.pos >= nsz))) fail('Some players’ slots are outside the new setting — move or kick them first');
     Object.assign(m, data); m.fullNotified = false; }
   else db.matches.push({ id: uid(), status: 'upcoming', ...data });
   await save(); res.json({ ok: true });
@@ -542,10 +557,10 @@ app.post('/api/admin/match/:id/status', wrap(async (req, res) => {
   if (['upcoming', 'ongoing'].includes(req.body.status)) m.status = req.body.status;
   await save(); res.json({ ok: true });
 }));
-// Cancel + har joined user ko exact entry fee wapas (caller save() karega)
+// Cancel and refund the exact entry fee to every joined user (the caller runs save())
 function cancelAndRefund(m, msg) {
   const fee = num(m.fee), js = db.joins.filter(j => j.matchId === m.id);
-  const seen = new Set(); // ek user ki kai seats ho sakti hain: har seat ki fee refund, matches count ek hi baar kam
+  const seen = new Set(); // a user can hold several seats: refund each seat’s fee, but reduce the matches count only once
   js.forEach(j => { const u = db.users[j.uid]; if (u) { if (fee > 0) { u.dep += fee; tx(u, 'credit', 'dep', fee, 'Refund: ' + m.title); } if (!seen.has(j.uid)) { seen.add(j.uid); u.matches = Math.max(0, u.matches - 1); } } });
   notify([...new Set(js.map(j => j.uid))], 'Match cancelled: ' + m.title, msg || 'Entry fee has been refunded.');
   db.joins = db.joins.filter(j => j.matchId !== m.id);
@@ -559,28 +574,29 @@ app.post('/api/admin/match/:id/cancel', wrap(async (req, res) => {
   await save(); res.json({ ok: true });
 }));
 
-// Auto: match time par full nahi hai -> cancel + refund + agli date, same time par same details ka naya match
+// Auto: match is not full at start time -> cancel + refund + create the same match on the next date at the same time
 const DAY = 864e5;
 function autoProcessMatches() {
   const now = Date.now(); let changed = 0;
   for (const m of db.matches.slice()) {
     if (m.status !== 'upcoming' || !m.time || m.time > now) continue;
-    if (db.joins.filter(j => j.matchId === m.id).length >= m.slots * sizeOf(m)) continue; // full: admin sambhalega
-    const n = cancelAndRefund(m, 'Match full nahi hua, isliye cancel ho gaya. Entry fee refund ho gayi. Naya match agli date par same time par laga diya gaya hai.');
-    if (m.scheduleId) { m.autoCancelled = true; log(`Auto-cancel (not full) + refund ${n} player(s): ${m.title} (daily schedule agla match khud banayega)`); changed++; continue; }
-    let t = m.time + DAY; while (t <= now) t += DAY; // agli date, same time (always future me)
+    if (db.joins.filter(j => j.matchId === m.id).length >= m.slots * sizeOf(m)) continue; // full: the admin handles it
+    const n = cancelAndRefund(m, 'The match did not fill up, so it was cancelled and your entry fee was refunded. A new match has been scheduled for the next date at the same time.');
+    if (m.scheduleId) { m.autoCancelled = true; log(`Auto-cancel (not full) + refund ${n} player(s): ${m.title} (the daily schedule will create the next match automatically)`); changed++; tg(`❌ Match auto-cancelled (not full): ${m.title}\nRefunded ${n} player(s). The daily schedule will create the next one.`); continue; }
+    let t = m.time + DAY; while (t <= now) t += DAY; // next date, same time (always in the future)
     const { id, status, cancelledAt, result, fullNotified, rescheduledTo, autoCancelled, ...rest } = m;
     const nm = { ...rest, id: uid(), status: 'upcoming', time: t };
     if (m.regDeadline) nm.regDeadline = m.regDeadline + (t - m.time);
     db.matches.push(nm);
     m.autoCancelled = true; m.rescheduledTo = nm.id;
     log(`Auto-cancel (not full) + refund ${n} player(s): ${m.title} -> new match ${fT(t)}`);
+    tg(`❌ Match auto-cancelled (not full): ${m.title}\nRefunded ${n} player(s). New match: ${fT(t)}`);
     changed++;
   }
   return changed;
 }
 
-// ====== DAILY SCHEDULE: roz ke matches khud ban jayein (time IST me) ======
+// ====== DAILY SCHEDULE: matches are created automatically every day (time in IST) ======
 const IST_MS = 19800000;
 function runSchedules() {
   const now = Date.now(); let made = 0;
@@ -594,7 +610,7 @@ function runSchedules() {
       const base = Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate() + off, hh, mm) - IST_MS;
       if (base <= now || base > now + horizon) continue;
       if (Array.isArray(s.days) && s.days.length && !s.days.includes(new Date(base + IST_MS).getUTCDay())) continue;
-      if (db.matches.some(m => m.scheduleId === s.id && m.time === base)) continue; // cancel/result hua ho tab bhi dobara nahi banega
+      if (db.matches.some(m => m.scheduleId === s.id && m.time === base)) continue; // not re-created even if the match was cancelled or resulted
       s.seq = (s.seq || 0) + 1;
       const title = String(s.title || 'Match').replace('{n}', String(s.seq + num(s.startNo)));
       db.matches.push({ id: uid(), status: 'upcoming', scheduleId: s.id, gameId: s.gameId, title, image: s.image || '', time: base, prize: num(s.prize), perKill: num(s.perKill), fee: num(s.fee), type: s.type || 'Solo', map: s.map || '', slots: Math.max(1, Math.floor(num(s.slots, 20))),
@@ -616,9 +632,9 @@ function runAutoMatches() {
 app.get('/api/admin/schedules', wrap(async (req, res) => { admin(req); res.json(db.schedules); }));
 app.post('/api/admin/schedule', wrap(async (req, res) => {
   admin(req); const b = req.body;
-  const tm = String(b.time || '').match(/^(\d{1,2}):(\d{2})$/); if (!tm || +tm[1] > 23 || +tm[2] > 59) fail('Time HH:MM format me do (IST)');
+  const tm = String(b.time || '').match(/^(\d{1,2}):(\d{2})$/); if (!tm || +tm[1] > 23 || +tm[2] > 59) fail('Enter the time in HH:MM format (IST)');
   if (!String(b.title || '').trim()) fail('Title do');
-  if (!(SZ[b.type || 'Solo'])) fail('Type galat hai');
+  if (!(SZ[b.type || 'Solo'])) fail('Invalid type');
   const data = { active: b.active !== false, gameId: b.gameId || '', title: String(b.title).trim().slice(0, 120), image: b.image || '', time: tm[1].padStart(2, '0') + ':' + tm[2],
     days: (Array.isArray(b.days) ? b.days : []).map(Number).filter(d => d >= 0 && d <= 6), type: b.type || 'Solo', map: String(b.map || ''), slots: Math.max(1, Math.floor(num(b.slots, 20))),
     fee: num(b.fee), prize: num(b.prize), perKill: num(b.perKill), regMins: Math.max(0, Math.floor(num(b.regMins))), roomShowMins: Math.max(0, Math.floor(num(b.roomShowMins))),
@@ -681,7 +697,7 @@ app.post('/api/admin/settings', wrap(async (req, res) => {
   ['appName', 'logo', 'announcement', 'maintenanceMsg', 'rules', 'telegram', 'whatsapp', 'about', 'faq', 'terms', 'privacy', 'contact'].forEach(k => { if (typeof s[k] === 'string') db.settings[k] = s[k]; });
   ['dailyReward', 'withdrawFee', 'maxWithdrawPerDay', 'signupBonus', 'referrerBonus', 'referralMinEntry', 'minDeposit', 'maxDeposit', 'minWithdraw'].forEach(k => { if (s[k] !== undefined) db.settings[k] = num(s[k]); });
   if (typeof s.maintenance === 'boolean') db.settings.maintenance = s.maintenance;
-  if (s.images && typeof s.images === 'object') { const o = {}; ['loginBg','addCash','refer','promo','wallet','profile'].forEach(k => { if (typeof s.images[k] === 'string' && s.images[k].length < 600) o[k] = s.images[k].trim(); }); db.settings.images = o; }
+  if (s.images && typeof s.images === 'object') { const o = {}; ['loginBg','addCash','refer','promo','wallet','profile','paid','free'].forEach(k => { if (typeof s.images[k] === 'string' && s.images[k].length < 600) o[k] = s.images[k].trim(); }); db.settings.images = o; }
   if (Array.isArray(s.banners)) db.settings.banners = s.banners.filter(b => b && b.img).slice(0, 10);
   if (Array.isArray(s.depositBonus)) db.settings.depositBonus = s.depositBonus.map(x => ({ dep: num(x.dep), bonus: num(x.bonus) }));
   await save(); res.json({ ok: true });
@@ -711,8 +727,8 @@ app.post('/api/password', wrap(async (req, res) => {
 }));
 app.post('/api/daily', wrap(async (req, res) => {
   const u = user(req); const r = num(db.settings.dailyReward); const today = new Date().toDateString();
-  if (r <= 0) fail('Daily reward off hai');
-  if (u.lastDaily === today) fail('Aaj ka reward le liya, kal aana');
+  if (r <= 0) fail('Daily reward is turned off');
+  if (u.lastDaily === today) fail('Today’s reward is already claimed. Come back tomorrow');
   u.lastDaily = today; u.bonus += r; tx(u, 'credit', 'bonus', r, 'Daily reward'); await save();
   res.json({ ok: true, reward: r, user: pub(u) });
 }));
@@ -739,7 +755,8 @@ const maskN = n => { n = String(n || ''); return n.length <= 3 ? (n[0] || '?') +
 app.get('/api/trust', wrap(async (req, res) => {
   const pr = db.txns.filter(t => t.type === 'prize');
   res.json({ players: Object.keys(db.users).length, matches: db.matches.filter(m => m.status === 'resulted').length, paid: Math.round(pr.reduce((a, t) => a + t.amt, 0)),
-    recent: pr.slice().sort((a, b) => b.at - a.at).slice(0, 8).map(t => ({ name: maskN(db.users[t.uid] && db.users[t.uid].username), amt: t.amt, title: String(t.note || '').replace(/^Winning: /, ''), at: t.at })) });
+    recent: pr.slice().sort((a, b) => b.at - a.at).slice(0, 8).map(t => ({ name: maskN(db.users[t.uid] && db.users[t.uid].username), amt: t.amt, title: String(t.note || '').replace(/^Winning: /, ''), at: t.at })),
+    withdrawals: db.withdrawals.filter(w => w.status === 'approved').sort((a, b) => b.at - a.at).slice(0, 8).map(w => ({ name: maskN(w.username || (db.users[w.uid] && db.users[w.uid].username)), amt: w.payout ?? w.amount, at: w.at })) });
 }));
 app.get('/api/results', wrap(async (req, res) => {
   res.json(db.matches.filter(m => m.status === 'resulted' && Array.isArray(m.result)).sort((a, b) => b.time - a.time).slice(0, 30)
@@ -751,13 +768,15 @@ app.get('/api/top-players', wrap(async (req, res) => {
 app.get('/api/tickets', wrap(async (req, res) => { const u = user(req); res.json(db.tickets.filter(t => t.uid === u.id && !t.chat).reverse()); }));
 app.post('/api/ticket', wrap(async (req, res) => {
   const u = user(req); const t = db.tickets.find(x => x.id === req.body.id && x.uid === u.id);
-  const text = String(req.body.text || '').trim().slice(0, 500); if (!text) fail('Message likho');
+  const text = String(req.body.text || '').trim().slice(0, 500); if (!text) fail('Enter a message');
   if (t) { t.msgs.push({ from: 'user', text, at: Date.now() }); t.status = 'open'; }
   else db.tickets.push({ id: uid(), uid: u.id, username: u.username, subject: String(req.body.subject || 'Support').slice(0, 60), msgs: [{ from: 'user', text, at: Date.now() }], status: 'open', at: Date.now() });
-  await save(); res.json({ ok: true });
+  await save();
+  tg(`🎫 Support ticket from ${u.username}\n${text.slice(0, 300)}`);
+  res.json({ ok: true });
 }));
 
-// ====== LIVE CHAT (WhatsApp jaisa support) — tickets me hi store hota hai (chat:true) ======
+// ====== LIVE CHAT (WhatsApp-style support) — stored inside tickets (chat:true) ======
 const chatOf = (u, create) => {
   let t = db.tickets.find(x => x.uid === u.id && x.chat);
   if (!t && create) { t = { id: uid(), uid: u.id, username: u.username, subject: '💬 Live Chat', msgs: [], status: 'open', at: Date.now(), chat: true, userSeenAt: 0, adminSeenAt: 0 }; db.tickets.push(t); }
@@ -770,14 +789,16 @@ app.get('/api/chat', wrap(async (req, res) => {
 }));
 app.get('/api/chat/unread', wrap(async (req, res) => { const u = user(req); const t = chatOf(u); res.json({ n: t ? t.msgs.filter(m => m.from === 'admin' && m.at > (t.userSeenAt || 0)).length : 0 }); }));
 app.post('/api/chat', wrap(async (req, res) => {
-  const u = user(req); const text = String(req.body.text || '').trim().slice(0, 500); if (!text) fail('Message likho');
+  const u = user(req); const text = String(req.body.text || '').trim().slice(0, 500); if (!text) fail('Enter a message');
   const t = chatOf(u, true), now = Date.now();
-  if (t.msgs.filter(m => m.from === 'user' && now - m.at < 30e3).length >= 6) fail('Thoda ruko, bahut jaldi messages ho gaye');
+  if (t.msgs.filter(m => m.from === 'user' && now - m.at < 30e3).length >= 6) fail('Please slow down, you are sending messages too fast');
   t.msgs.push({ from: 'user', text, at: now }); t.status = 'open'; t.at = now; t.userSeenAt = now;
   const lastAdmin = [...t.msgs].reverse().find(m => m.from === 'admin');
-  if (!lastAdmin || now - lastAdmin.at > 6 * 36e5) t.msgs.push({ from: 'admin', auto: true, text: (db.settings && db.settings.chatAutoReply) || 'Namaste! 🙏 Aapka message mil gaya. Hamari support team jaldi reply karegi. Apna username aur match / deposit ID likh do to jaldi madad hogi.', at: now + 1 });
+  if (!lastAdmin || now - lastAdmin.at > 6 * 36e5) t.msgs.push({ from: 'admin', auto: true, text: (db.settings && db.settings.chatAutoReply) || 'Hello! 🙏 We received your message and our support team will reply soon. Please share your username and the match or deposit ID so we can help faster.', at: now + 1 });
   t.msgs = t.msgs.slice(-300);
-  await save(); res.json({ ok: true });
+  await save();
+  if (!t.tgAt || now - t.tgAt > 5 * 60e3) { t.tgAt = now; tg(`💬 Live chat from ${u.username}\n${text.slice(0, 300)}`); } // at most one alert per chat every 5 minutes
+  res.json({ ok: true });
 }));
 
 // ====== EXTRA ADMIN ======
@@ -835,6 +856,7 @@ app.post('/api/admin/user/:id/notify', wrap(async (req, res) => {
   await save(); res.json({ ok: true, devices });
 }));
 // Admin device push subscription (match full alerts)
+app.post('/api/admin/telegram-test', wrap(async (req, res) => { admin(req); const r = await tgSend('✅ Telegram alerts are working.'); if (!r.ok) fail(r.error); res.json({ ok: true }); }));
 app.post('/api/admin/push/subscribe', wrap(async (req, res) => {
   admin(req); const s = req.body && req.body.sub;
   if (!pushReady) fail('Push not available', 400);
@@ -842,7 +864,6 @@ app.post('/api/admin/push/subscribe', wrap(async (req, res) => {
   const entry = { endpoint: s.endpoint, keys: { p256dh: s.keys.p256dh.slice(0, 200), auth: s.keys.auth.slice(0, 100) }, at: Date.now() };
   db.adminPush = (db.adminPush || []).filter(p => p.endpoint !== s.endpoint).concat(entry).slice(-5);
   await save();
-  webpush.sendNotification(entry, JSON.stringify({ title: 'Admin alerts ON 🔔', body: 'Match full hote hi yahan alert milega.', url: '/admin', icon: '', image: '' })).catch(() => {});
   res.json({ ok: true });
 }));
 app.get('/api/admin/alerts', wrap(async (req, res) => { admin(req); res.json(db.adminAlerts || []); }));
@@ -850,7 +871,7 @@ app.get('/api/admin/notices', wrap(async (req, res) => { admin(req); res.json(db
 app.delete('/api/admin/notice/:id', wrap(async (req, res) => { admin(req); db.notices = db.notices.filter(n => n.id !== req.params.id); await save(); res.json({ ok: true }); }));
 app.delete('/api/admin/match/:id', wrap(async (req, res) => {
   admin(req); const m = db.matches.find(x => x.id === req.params.id); if (!m) fail('No match', 404);
-  if (m.status !== 'resulted' && db.joins.some(j => j.matchId === m.id)) fail('Players joined hain, Cancel+Refund use karo');
+  if (m.status !== 'resulted' && db.joins.some(j => j.matchId === m.id)) fail('Players have joined. Use Cancel + Refund');
   db.matches = db.matches.filter(x => x.id !== m.id); db.joins = db.joins.filter(j => j.matchId !== m.id); await save(); res.json({ ok: true });
 }));
 app.post('/api/admin/broadcast-bonus', wrap(async (req, res) => {
@@ -869,22 +890,22 @@ app.post('/api/admin/match/:id/room', wrap(async (req, res) => {
   log('Room updated: ' + m.title); await save(); res.json({ ok: true });
 }));
 app.post('/api/admin/match/:id/message', wrap(async (req, res) => {
-  admin(req); const m = MM(req); const body = String(req.body.body || '').trim(); if (!body) fail('Message likho');
+  admin(req); const m = MM(req); const body = String(req.body.body || '').trim(); if (!body) fail('Enter a message');
   const to = req.body.uid ? [String(req.body.uid)] : joinsOf(m).map(j => j.uid);
   notify(to, String(req.body.title || m.title), body); await save(); res.json({ ok: true, sent: to.length });
 }));
 app.post('/api/admin/match/:id/kick', wrap(async (req, res) => {
-  admin(req); const m = MM(req); const b = req.body; // multi-seat user: slot+pos se wahi seat chuno
+  admin(req); const m = MM(req); const b = req.body; // multi-seat user: pick that exact seat by slot and pos
   const j = joinsOf(m).find(x => x.uid === b.uid && (b.slot === undefined || (x.slot === +b.slot && x.pos === +b.pos))); if (!j) fail('Player not found');
   const u = db.users[j.uid];
-  if (u) { u.dep += num(m.fee); if (joinsOf(m).filter(x => x.uid === j.uid).length <= 1) u.matches = Math.max(0, u.matches - 1); tx(u, 'credit', 'dep', num(m.fee), 'Refund (removed): ' + m.title); notify([u.id], 'Removed from match', m.title + ' se aapko hata diya gaya. Fee refund ho gayi.'); }
+  if (u) { u.dep += num(m.fee); if (joinsOf(m).filter(x => x.uid === j.uid).length <= 1) u.matches = Math.max(0, u.matches - 1); tx(u, 'credit', 'dep', num(m.fee), 'Refund (removed): ' + m.title); notify([u.id], 'Removed from match', 'You were removed from ' + m.title + '. Your fee has been refunded.'); }
   db.joins = db.joins.filter(x => x !== j); m.fullNotified = false; log('Kick ' + (u && u.username) + ' from ' + m.title); await save(); res.json({ ok: true });
 }));
 app.post('/api/admin/match/:id/move', wrap(async (req, res) => {
-  admin(req); const m = MM(req); const b = req.body; // fromSlot/fromPos: multi-seat user ki kaunsi seat move karni hai
+  admin(req); const m = MM(req); const b = req.body; // fromSlot/fromPos: which seat of a multi-seat user to move
   const j = joinsOf(m).find(x => x.uid === b.uid && (b.fromSlot === undefined || (x.slot === +b.fromSlot && x.pos === +b.fromPos))); if (!j) fail('Player not found');
   const sz = sizeOf(m), slot = Math.floor(num(req.body.slot)), pos = Math.floor(num(req.body.pos));
-  if (slot < 1 || slot > m.slots || pos < 0 || pos >= sz) fail('Slot galat hai');
+  if (slot < 1 || slot > m.slots || pos < 0 || pos >= sz) fail('Invalid slot');
   if (joinsOf(m).some(x => x !== j && x.slot === slot && x.pos === pos)) fail('Slot already booked');
   j.slot = slot; j.pos = pos; await save(); res.json({ ok: true });
 }));
