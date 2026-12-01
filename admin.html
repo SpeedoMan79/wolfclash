@@ -92,6 +92,12 @@ main.busy{opacity:.6;transition:opacity .15s}
   .mt{left:250px}main{margin:0 0 0 250px;max-width:none;padding:76px 28px 60px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+aside{background:#fff!important;opacity:1!important;z-index:1000!important;isolation:isolate;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;box-shadow:none;visibility:hidden;transition:left .2s ease,visibility 0s linear .2s}
+html[data-theme=dark] aside{background:#0e0e0f!important}
+aside.open{visibility:visible;transition:left .2s ease,visibility 0s;box-shadow:6px 0 28px #0005}
+.ov{z-index:999!important;background:#000a}
+.mt{z-index:20}
+@media(min-width:1100px){aside{visibility:visible!important}}
 </style>
 </head><body>
 <div id="app" style="width:100%"></div>

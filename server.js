@@ -135,7 +135,7 @@ async function sendAll(targets, payload) {
   for (let i = 0; i < targets.length; i += 20) {
     await Promise.all(targets.slice(i, i + 20).map(async t => {
       try { await webpush.sendNotification(t.sub, payload, { TTL: 86400 }); }
-      catch (e) { if (e.statusCode === 404 || e.statusCode === 410) dead.push(t); else console.warn('push failed', e.statusCode || e.message); }
+      catch (e) { if (e.statusCode === 404 || e.statusCode === 410) dead.push(t); else console.warn('push failed', e.statusCode || e.message, String(e.body || '').slice(0, 160)); }
     }));
   }
   if (dead.length) lock(async () => { // device uninstalled / permission revoked: forget it
@@ -481,6 +481,17 @@ app.post('/api/push/subscribe', wrap(async (req, res) => {
   u.push = (u.push || []).concat({ endpoint: s.endpoint, keys: { p256dh: s.keys.p256dh.slice(0, 200), auth: s.keys.auth.slice(0, 100) }, at: Date.now() }).slice(-5);
   await save();
   res.json({ ok: true });
+}));
+app.post('/api/push/test', wrap(async (req, res) => {
+  const u = user(req);
+  if (!pushReady) fail('Push is not available on the server', 400);
+  const subs = u.push || []; if (!subs.length) fail('No device registered. Turn Push notifications off and on again.', 400);
+  const payload = JSON.stringify({ title: 'Notifications are on ✅', body: 'You will now get match, wallet and result alerts.', url: '/', icon: '' });
+  let sent = 0, last = '';
+  await Promise.all(subs.map(async s => { try { await webpush.sendNotification(s, payload, { TTL: 300 }); sent++; } catch (e) { last = String(e.statusCode || e.message); console.warn('push test failed', last); if (e.statusCode === 404 || e.statusCode === 410) u.push = (u.push || []).filter(p => p.endpoint !== s.endpoint); } }));
+  await save();
+  if (!sent) fail('Could not reach your device (' + last + '). Turn notifications off and on again.', 400);
+  res.json({ ok: true, sent });
 }));
 app.post('/api/push/unsubscribe', wrap(async (req, res) => {
   const u = user(req), ep = String((req.body && req.body.endpoint) || '');

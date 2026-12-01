@@ -578,7 +578,7 @@ V.home=async()=>{
   const bn=(S.set.banners||[]).filter(b=>b&&b.img);
   const slides=bn.length?bn.map(b=>`<div class="sd" style="background-image:url('${esc(b.img)}')"><span></span>${b.link?`<button class="more" data-l="${esc(b.link)}">More details</button>`:''}</div>`).join(''):`<div class="sd"><h3 class="disp">Play. Compete. Win.</h3></div>`;
   const tiles=[['ongoing','Ongoing',P.live,on.length,'#34D399'],['upcoming','Upcoming',P.cal,up.length,'#22D3EE'],['resulted','Completed',P.chk,dn.length,'#22C55E']];
-  const t=S.trust,tb=t&&t.matches?`<div class="ts" style="margin-top:18px"><div><b>${t.matches}</b><small>Matches completed</small></div><div><b>${rs(t.paid)}</b><small>Prizes paid out</small></div><div><b>${t.players}</b><small>Players</small></div></div>`:'';
+  const t=S.trust;
   const wd=(t&&t.withdrawals)||[];
   const wl=wd.length?`<h2 class="sec2">${ic('M3 6h18v12H3zM12 9a3 3 0 100 6 3 3 0 000-6z')}Recent Withdrawals</h2><p class="sub2">Real payouts to real players</p><div class="wlist">${wd.map(w=>`<div class="wr">${av(w.name)}<span class="wn"><b>${esc(w.name)}</b><small>${new Date(w.at).toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'})}</small></span><span class="wa"><b>${coinI}${cn(w.amt)}</b><small class="wok"><i class="ck">✓</i>Completed</small></span></div>`).join('')}</div>`:'';
   mount(`<div class="hd">${av(st.username)}<div class="who"><small>${esc(S.set.appName||'WolfClash')}</small><b>${esc(st.username)}</b></div>
@@ -588,7 +588,7 @@ V.home=async()=>{
   <section class="slr" aria-label="Offers"><div class="trk">${slides}</div>${bn.length>1?`<div class="dots">${bn.map((_,i)=>`<i class="${i?'':'on'}"></i>`).join('')}</div>`:''}</section>
   <h2 class="sec c">My Matches</h2><div class="mt">${tiles.map(x=>`<button class="cut" data-s="${x[0]}">${ic(x[2],`style="background:${x[4]}"`)}<small>${x[1]}</small></button>`).join('')}</div>
   <h2 class="sec">Esports Games</h2>${gs.length?`<div class="gg">${gs.map(g=>`<button class="gc cut" data-g="${esc(g.id)}" ${g.image?`style="background-image:url('${esc(g.image)}')"`:''}><span class="gl"><b>${esc(g.name)}</b><span class="ct"><i></i>${g.count||0}</span></span></button>`).join('')}</div>`:'<div class="empty">Games will be added soon.</div>'}
-  ${tb}${wl}`);
+  ${wl}`);
   applyStagger('.gg .gc, .wlist .wr');
   $('#cn').onclick=()=>nav('wallet');$('#bl').onclick=()=>nav('notif');
   A.querySelectorAll('.mt [data-s]').forEach(b=>b.onclick=()=>nav('mine',{st:b.dataset.s}));
@@ -613,9 +613,17 @@ const PUSH={
     await api('/push/subscribe',{sub:s.toJSON()})},
   async enable(){
     if(!PUSH.ok())throw new Error('This browser does not support notifications.');
-    const p=await Notification.requestPermission();
-    if(p!='granted')throw new Error(p=='denied'?'Notifications are blocked. Allow them in your phone or browser settings.':'Permission was not given.');
-    await PUSH.sync();try{localStorage.removeItem('pushOff')}catch{}},
+    let p=Notification.permission;
+    if(p!='granted')p=await Notification.requestPermission();
+    if(p!='granted'){if(p=='denied'||Notification.permission=='denied'){PUSH.help();throw new Error('Notifications are blocked on this phone.')}throw new Error('Permission was not given.')}
+    try{localStorage.removeItem('pushOff')}catch{}
+    await PUSH.sync()},
+  help(){
+    if(document.getElementById('pnh'))return;
+    const ov=document.createElement('div');ov.className='sheet';ov.id='pnh';
+    ov.innerHTML=`<div class="panel" role="dialog" aria-modal="true"><h2>Notifications are blocked</h2><p class="why" style="font-size:15px;margin:8px 0 10px">Your phone is blocking alerts for this app, so we cannot turn them on from here. Allow them once:</p><ol style="margin:0 0 14px 18px;padding:0;font-size:15px;line-height:1.6"><li>Long-press the app icon, tap <b>App info</b> (or open Settings → Apps → this app).</li><li>Tap <b>Notifications</b> and switch them <b>On</b>.</li><li>In Chrome (website): tap the lock icon in the address bar → <b>Permissions</b> → <b>Notifications</b> → <b>Allow</b>.</li><li>Come back here and switch Push notifications on again.</li></ol><button class="btn" id="pnhc" style="margin:0">Got it</button></div>`;
+    document.body.appendChild(ov);document.getElementById('pnhc').onclick=()=>ov.remove()},
+  async test(){return api('/push/test',{})},
   async disable(){
     try{localStorage.setItem('pushOff','1')}catch{}
     const reg=await navigator.serviceWorker.ready,s=await reg.pushManager.getSubscription();
@@ -626,13 +634,13 @@ async function askPush(){
     if(!PUSH.ok()||S.set.pushEnabled===false||!S.user)return;
     if(Notification.permission=='granted'){if(!PUSH.off())PUSH.sync().catch(()=>{});return}
     const k='pa_'+S.user.username;
-    if(Notification.permission!='default'||localStorage.getItem(k))return;
+    if(Notification.permission!='default'||localStorage.getItem(k)||localStorage.getItem('pgate'))return;
     localStorage.setItem(k,'1');
     const ov=document.createElement('div');ov.className='sheet';
     ov.innerHTML=`<div class="panel" role="dialog" aria-modal="true"><h2>Turn on notifications</h2><p class="why" style="font-size:15px;margin:8px 0 14px">Get alerts for room ID, match start, results and wallet updates, even when the app is closed.</p><div class="err" id="pne" role="alert"></div><div class="two"><button class="rbtn" id="pnn" style="background:#334155">Not now</button><button class="btn" id="pny" style="margin:0">Allow</button></div></div>`;
     document.body.appendChild(ov);const close=()=>ov.remove();
     $('#pnn').onclick=close;
-    $('#pny').onclick=async()=>{try{await PUSH.enable();close();toast('Notifications turned on')}catch(e){$('#pne').textContent=e.message}}
+    $('#pny').onclick=async()=>{try{await PUSH.enable();close();toast('Notifications turned on')}catch(e){if(Notification.permission=='denied')close();else $('#pne').textContent=e.message}}
   }catch{}}
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();S.inst=e});
 
@@ -754,14 +762,14 @@ V.board=async({r='weekly'})=>{
 V.menu=async()=>{
   const st=await api('/stats');S.user=st;
   const pon=await PUSH.on().catch(()=>false);
-  const pushRow=PUSH.ok()&&S.set.pushEnabled!==false?`<button class="mi2 cut" id="pt" aria-pressed="${pon}">${ic(P.bell)}<span>Push notifications</span><i class="swt${pon?' on':''}"></i></button>`:'';
+  const pushRow=PUSH.ok()&&S.set.pushEnabled!==false?`<button class="mi2 cut" id="pt" aria-pressed="${pon}">${ic(P.bell)}<span>Push notifications${PUSH.ok()&&Notification.permission=='denied'?'<small style="display:block;font-size:12px;color:#F87171">Blocked in phone settings. Tap to fix</small>':''}</span><i class="swt${pon?' on':''}"></i></button>`:'';
   const it=(k,i,t)=>`<button class="mi2 cut" data-k="${k}">${ic(i)}<span>${t}</span>${k=='help'?`<b class="ub"${S.unread?'':' hidden'}>${S.unread||''}</b>`:''}${ic(P.back,'style="transform:rotate(180deg);fill:var(--mute)"')}</button>`;
   mount(subRoot('Menu')+`<div class="pf">${av(st.username,'lg')}<div><h2>${esc(st.username)}</h2><small>${esc(st.ign||'In-game name not set')}</small></div></div>
   <div class="tiles" style="margin-bottom:14px">${[['Matches played',st.matches],['Kills',st.kills],['Wins',st.wins],['Total earned',rs(st.earning)]].map(r=>`<div class="tile"><b>${esc(r[1])}</b><small>${r[0]}</small></div>`).join('')}</div>
   ${it('wallet',P.wal,'Wallet')}${F('addCash')?it('addcash',P.plus,'Add cash'):''}${F('withdraw')?it('withdraw',P.up,'Withdraw'):''}${it('results',P.board,'Match results')}${F('rules')?it('rules',P.doc,'Rules'):''}${it('txns',P.doc,'Transaction history')}${S.set.chatEnabled===false&&!S.set.faqList?.length&&!helpUrl()?'':it('help',P.help,'Help and support')}${(S.set.menuLinks||[]).map((l,i)=>it('link'+i,P.doc,esc(l.label))).join('')}${pushRow}${S.inst?it('install',P.up,'Install app'):''}${it('out',P.out,'Log out')}`);
   applyStagger('.mi2');
   pollUnread();
-  const pt=$('#pt');if(pt)pt.onclick=async()=>{const sw=pt.querySelector('.swt');try{if(sw.classList.contains('on')){await PUSH.disable();sw.classList.remove('on');toast('Notifications turned off')}else{await PUSH.enable();sw.classList.add('on');toast('Notifications turned on')}}catch(e){toast(e.message)}};
+  const pt=$('#pt');if(pt)pt.onclick=async()=>{const sw=pt.querySelector('.swt');try{if(sw.classList.contains('on')){await PUSH.disable();sw.classList.remove('on');toast('Notifications turned off')}else{await PUSH.enable();sw.classList.add('on');toast('Notifications turned on');PUSH.test().catch(()=>{})}}catch(e){if(Notification.permission!='denied')toast(e.message)}};
   A.querySelectorAll('.mi2[data-k]').forEach(b=>b.onclick=()=>{const k=b.dataset.k;
     if(k=='install'){S.inst.prompt();S.inst=null;b.remove()}
     else if(k=='out'){setTk(null);S.user=null;location.hash='#/';authView()}
@@ -780,14 +788,14 @@ const wCards=w=>({
   dp:(w.deposits||[]).map(x=>`<div class="hc">${hrow('DepositRequestId',`<b>${esc(String(x.id).slice(-6))}</b>`)}${hrow('Amount',`<b>${rs(x.amount)}</b>`)}${hrow('Status',stc(x.status))}${x.status=='pending'?`<button class="cks" data-chk="${esc(x.id)}">Check status</button>`:''}</div>`).join('')});
 function bindChk(){A.querySelectorAll('[data-chk]').forEach(b=>b.onclick=async()=>{b.disabled=true;try{const r=await api('/deposit/check/'+encodeURIComponent(b.dataset.chk));toast(r.status=='approved'?'Deposit successful':r.status=='pending'?'Still pending. Try again in a minute.':'Status: '+r.status);if(r.status!='pending')draw();else b.disabled=false}catch(e){toast(e.message);b.disabled=false}})}
 V.wallet=async()=>{
-  const w=await api('/wallet');S.user=w;const c=wCards(w);
-  const hist=(w.history||[]).map(h=>`<div class="h"><div>${esc(h.note||h.type)}<small>${dt(h.at)} · ${esc(h.wallet||'')}</small></div><b class="${h.type!='debit'?'pl':'mi'}">${h.type!='debit'?'+':'−'}${rs(h.amt)}</b></div>`).join('');
+  const [w,rows]=await Promise.all([api('/wallet'),api('/transactions').catch(()=>[])]);S.user=w;
+  const list=f=>{const r=rows.filter(h=>f=='all'||(f=='debit'?h.type=='debit':h.type!='debit'));return r.length?r.map(h=>`<div class="h"><div>${esc(h.note||h.type)}<small>${dt(h.at)} · ${esc(h.wallet||'')} · Balance ${rs(h.bal)}</small></div><b class="${h.type!='debit'?'pl':'mi'}">${h.type!='debit'?'+':'−'}${rs(h.amt)}</b></div>`).join(''):'<div class="empty">No transactions yet.</div>'};
   mount(sub('Wallet')+`<div class="tb"><h2>Total Balance = ${rs(w.total)}</h2><i class="ul"></i><p class="gr">Deposit Balance: ${rs(w.dep)} &nbsp; Win Balance: ${rs(w.win)}</p></div>
   <div class="wb">${F('addCash')?'<button class="gbtn" id="ac">Add cash</button>':''}${F('withdraw')?'<button class="rbtn" id="wd">Withdraw</button>':''}</div>
-  ${c.wd?`<h2 class="sec c">Withdrawals</h2>${c.wd}`:''}${c.dp?`<h2 class="sec c">Deposits</h2>${c.dp}`:''}<h2 class="sec c">Wallet history</h2><div class="pass">${hist||'<div class="empty">No transactions yet.</div>'}</div>${hist?'<button class="btn" id="vt" style="margin:12px 16px;width:calc(100% - 32px)">View all transactions</button>':''}`);
+  <h2 class="sec c">Transaction History</h2>${seg([['all','All'],['credit','Credit'],['debit','Debit']],'all')}<div class="pass" id="tl">${list('all')}</div>`);
   applyStagger('.pass .h');
-  const vt=$('#vt');if(vt)vt.onclick=()=>nav('txns');
-  if($('#ac'))$('#ac').onclick=()=>nav('addcash');if($('#wd'))$('#wd').onclick=()=>nav('withdraw');bindChk()};
+  A.querySelectorAll('.seg button').forEach(b=>b.onclick=()=>{A.querySelectorAll('.seg button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));$('#tl').innerHTML=list(b.dataset.k);applyStagger('.pass .h')});
+  if($('#ac'))$('#ac').onclick=()=>nav('addcash');if($('#wd'))$('#wd').onclick=()=>nav('withdraw')};
 V.txns=async({t='all'})=>{
   const rows=await api('/transactions'+(t!='all'?'?type='+t:''));
   const hist=rows.map(h=>`<div class="h"><div>${esc(h.note||h.type)}<small>${dt(h.at)} · ${esc(h.wallet||'')} · Balance ${rs(h.bal)}</small></div><b class="${h.type!='debit'?'pl':'mi'}">${h.type!='debit'?'+':'−'}${rs(h.amt)}</b></div>`).join('');
@@ -1025,9 +1033,30 @@ document.addEventListener('pointerdown',e=>{
 },{passive:true});
 
 /* ---------- start ---------- */
+/* ---------- first-open notification gate: app stays closed until Allow or Not now is tapped ---------- */
+function permGate(){
+  return new Promise(done=>{
+    try{
+      if(!PUSH.ok()||S.set.pushEnabled===false||Notification.permission!='default'||localStorage.getItem('pgate'))return done();
+      const ov=document.createElement('div');
+      ov.style.cssText='position:fixed;inset:0;z-index:99999;background:#071426;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:28px;color:#fff';
+      const logo=/^https:\/\//.test(S.set.logo||'')?`<img src="${esc(S.set.logo)}" alt="" style="width:96px;height:96px;border-radius:24px;object-fit:cover;margin-bottom:18px">`:'';
+      ov.innerHTML=`${logo}<h1 style="font-size:26px;margin:0 0 10px">Turn on notifications</h1><p style="font-size:16px;line-height:1.5;color:#9FB0C8;max-width:340px;margin:0 0 26px">Get room ID, match start, results and wallet alerts, even when the app is closed.</p><button id="pgy" style="width:100%;max-width:340px;padding:14px;border-radius:14px;background:#86E01E;color:#14300A;font-weight:800;font-size:16px;border:0">Allow</button><button id="pgn" style="width:100%;max-width:340px;padding:14px;margin-top:10px;border-radius:14px;background:#1E293B;color:#fff;font-weight:700;font-size:16px;border:0">Not now</button>`;
+      document.body.appendChild(ov);
+      const fin=()=>{ov.remove();done()};
+      document.getElementById('pgn').onclick=()=>{try{localStorage.setItem('pgate','1')}catch{}fin()};
+      document.getElementById('pgy').onclick=async()=>{
+        document.getElementById('pgy').disabled=true;
+        try{await Notification.requestPermission()}catch{}
+        if(Notification.permission=='default'){document.getElementById('pgy').disabled=false;return} // system box dismissed: stay on this screen
+        fin()};
+    }catch{done()}
+  });
+}
 async function boot(){
   try{S.set=await (await fetch('/api/settings')).json();document.title=S.set.appName||'WolfClash';applyTheme()}catch{}
   if(S.set.maintenance){hideNav();A.innerHTML=`<div class="auth"><h1 class="disp">Back soon</h1><p>${esc(S.set.maintenanceMsg||'We are doing maintenance.')}</p></div>`;return}
+  await permGate();
   try{S.trust=await (await fetch('/api/trust')).json()}catch{}
   const gh=location.hash.match(/^#\/gc\/([a-f0-9]+)$/);
   if(location.hash=='#/gerr'){history.replaceState(null,'',location.pathname);S.gerr='Google sign-in failed. Please try again.'}

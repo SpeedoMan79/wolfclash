@@ -1,5 +1,5 @@
 // Service worker: shows push notifications even when the app/browser is closed
-const CACHE = 'wc-shell-v2';
+const CACHE = 'wc-shell-v3';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(
   caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())
@@ -29,8 +29,8 @@ self.addEventListener('fetch', e => {
 self.addEventListener('push', e => {
   let d = {};
   try { d = e.data.json(); } catch { d = { title: 'Notification', body: e.data ? e.data.text() : '' }; }
-  const opts = { body: d.body || '', data: { url: d.url || '/' }, tag: d.tag || undefined };
-  if (d.icon) { opts.icon = d.icon; opts.badge = d.icon; }
+  const opts = { body: d.body || '', data: { url: d.url || '/' }, tag: d.tag || undefined, icon: d.icon || '/icon-192.png', badge: d.icon || '/icon-192.png', vibrate: [120, 60, 120] };
+  if (opts.tag) opts.renotify = true;
   if (d.image) opts.image = d.image;
   e.waitUntil(self.registration.showNotification(d.title || 'Notification', opts));
 });
