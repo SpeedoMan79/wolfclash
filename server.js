@@ -12,13 +12,16 @@ try { webpush = require('web-push'); } catch { console.warn('!!! web-push packag
 // JWT_SECRET, ADMIN_USER, ADMIN_PASS
 // ZAPUPI_KEY (your zap_key), BASE_URL (e.g. https://yourapp.onrender.com, no trailing slash)
 // ZAPUPI_WEBHOOK_TOKEN (random secret appended to the webhook URL as ?t=...)
+// GOOGLE_CLIENT_ID (optional: enables Sign in with Google; can also be pasted in Admin > Customize)
 // ZAPUPI_API (optional, default https://pay.zapupi.com/api), ALLOW_ZAPUPI_TEST=1 (only to accept test-mode payments in production)
 const crypto = require('crypto');
+const zlib = require('zlib');
+const fsRaw = require('fs');
 const IS_PROD = !!process.env.RENDER || process.env.NODE_ENV === 'production';
 const {
   ADMIN_USER = 'admin', ADMIN_PASS = '', ZAPUPI_KEY, ZAPUPI_WEBHOOK_TOKEN = '', BASE_URL = '',
   ZAPUPI_API = 'https://pay.zapupi.com/api', ALLOW_ZAPUPI_TEST, PORT = 3000, ALLOW_MEMORY_DB, ALLOW_REDIS_IMAGES,
-  CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET
+  CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET, GOOGLE_CLIENT_ID
 } = process.env;
 let JWT_SECRET = process.env.JWT_SECRET;
 if (!JWT_SECRET || JWT_SECRET === 'change-me') {
@@ -54,7 +57,9 @@ const DEFAULT = () => ({
     signupBonus: 0, referrerBonus: 0, referralMinEntry: 0,
     minDeposit: 10, maxDeposit: 1000, minWithdraw: 50,
     depositBonus: [{ dep: 50, bonus: 10 }, { dep: 100, bonus: 20 }, { dep: 200, bonus: 40 }, { dep: 300, bonus: 50 }, { dep: 500, bonus: 100 }],
-    maintenance: false, maintenanceMsg: 'Under maintenance. Please check back shortly.', banners: [], images: {}, dailyReward: 1, withdrawFee: 0, maxWithdrawPerDay: 1, rules: '1. Hacks and teaming are not allowed.\n2. The room ID is shared shortly before the match.\n3. The admin’s decision is final.', telegram: '', whatsapp: '', about: 'About us', faq: 'FAQ', terms: 'Terms & Conditions', privacy: 'Privacy Policy', contact: 'support@example.com'
+    maintenance: false, maintenanceMsg: 'Under maintenance. Please check back shortly.', banners: [], images: {}, dailyReward: 1, withdrawFee: 0, maxWithdrawPerDay: 1, rules: '1. Hacks and teaming are not allowed.\n2. The room ID is shared shortly before the match.\n3. The admin’s decision is final.', telegram: '', whatsapp: '', googleClientId: '', chatEnabled: true, chatAutoReply: '', chatCanned: ['Please share your username and the transaction / match ID.', 'Your payment is being checked. Please wait 10 minutes.', 'Issue resolved. Thank you for your patience! 🙏'], chatQuick: ['Deposit not credited', 'Withdrawal issue', 'Prize not received', 'Match or result issue'], chatHours: 'Support replies within a few minutes (10 AM - 11 PM)', menuLinks: [], faqList: [],
+    features: { addCash: true, withdraw: true, daily: true, referral: true, promo: true, leaderboard: true, google: true, rules: true },
+    theme: {}, about: 'About us', faq: 'FAQ', terms: 'Terms & Conditions', privacy: 'Privacy Policy', contact: 'support@example.com'
   }
 });
 
@@ -80,11 +85,25 @@ async function save() {
     const err = new Error('Could not save to database. Nothing was changed, please retry.'); err.status = 503; throw err;
   }
 }
-const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+const uid = () => crypto.randomBytes(6).toString('hex');
+const wid = () => { let i; do i = Math.floor(1e5 + Math.random() * 9e5); while (db.withdrawals.some(w => w.id === i)); return i; }; // unique withdrawal number
+const istDay = (t = Date.now()) => new Date(t + 19800000).toISOString().slice(0, 10); // calendar day in India (IST)
 const num = (v, d = 0) => (isFinite(+v) ? +v : d);
 const SZ = { Solo: 1, Duo: 2, Squad: 4 };
 const sizeOf = m => SZ[m.type] || 1;
-function migrate() { // purane joins ko slot assign
+function migrateTickets() { // old ticket system removed: fold every old ticket into that user's live chat so no history is lost
+  const old = db.tickets.filter(t => !t.chat); if (!old.length) return;
+  old.forEach(t => {
+    let c = db.tickets.find(x => x.uid === t.uid && x.chat);
+    if (!c) { c = { id: uid(), uid: t.uid, username: t.username, subject: '💬 Live Chat', msgs: [], status: 'open', at: t.at, chat: true, userSeenAt: 0, adminSeenAt: 0 }; db.tickets.push(c); }
+    (t.msgs || []).forEach((m, i) => c.msgs.push({ from: m.from, text: (i === 0 && t.subject ? '[' + t.subject + '] ' : '') + m.text, at: m.at }));
+    c.msgs.sort((a, b) => a.at - b.at); c.msgs = c.msgs.slice(-300);
+    c.at = Math.max(c.at || 0, ...c.msgs.map(m => m.at));
+  });
+  db.tickets = db.tickets.filter(t => t.chat);
+}
+function migrate() { // assign slots to old joins
+  migrateTickets();
   db.matches.forEach(m => {
     const sz = sizeOf(m), js = db.joins.filter(j => j.matchId === m.id), used = new Set(js.filter(j => j.slot).map(j => j.slot + '-' + j.pos));
     js.filter(j => !j.slot).forEach(j => { for (let s = 1; s <= m.slots && !j.slot; s++) for (let p = 0; p < sz && !j.slot; p++) if (!used.has(s + '-' + p)) { j.slot = s; j.pos = p; used.add(s + '-' + p); } if (!j.slot) { j.slot = m.slots + 1; j.pos = 0; } });
@@ -164,7 +183,12 @@ function adminNotify(title, body) {
 
 const app = express();
 app.set('trust proxy', 1);
-app.use((req, res, next) => { res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'SAMEORIGIN', 'Referrer-Policy': 'same-origin' }); next(); });
+app.use((req, res, next) => {
+  res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'SAMEORIGIN', 'Referrer-Policy': 'same-origin' });
+  if (IS_PROD) res.set('Strict-Transport-Security', 'max-age=15552000');
+  if (req.path.startsWith('/api')) res.set('Cache-Control', 'no-store');
+  next();
+});
 app.use(cors(BASE_URL ? { origin: BASE_URL } : {}));
 const hits = new Map();
 const rl = (max, ms) => (req, res, next) => {
@@ -176,8 +200,25 @@ const rl = (max, ms) => (req, res, next) => {
 app.use(express.json({ limit: '3mb' }));
 app.use(express.urlencoded({ extended: true }));
 
-app.use(['/api/login', '/api/signup', '/api/admin/login'], rl(10, 15 * 60e3));
-app.use(['/api/deposit', '/api/withdraw', '/api/promo', '/api/daily', '/api/join', '/api/change-slot', '/api/password', '/api/ticket', '/api/admin/upload', '/api/push/subscribe'], rl(30, 60e3));
+app.use(['/api/login', '/api/signup', '/api/admin/login', '/api/google/exchange', '/api/google/complete'], rl(10, 15 * 60e3));
+app.use(['/api/deposit', '/api/withdraw', '/api/promo', '/api/daily', '/api/join', '/api/change-slot', '/api/password', '/api/admin/upload', '/api/push/subscribe'], rl(30, 60e3));
+app.use((req, res, next) => { // gzip big text/JSON responses: 3-5x smaller on mobile data
+  if (!/\bgzip\b/.test(req.headers['accept-encoding'] || '')) return next();
+  const send = res.send;
+  res.send = function (body) {
+    try {
+      const ct = String(res.getHeader('Content-Type') || '');
+      if (!res.getHeader('Content-Encoding') && typeof body === 'string' && body.length > 1024 && /json|text|javascript/.test(ct)) {
+        const buf = zlib.gzipSync(body, { level: 5 });
+        res.setHeader('Content-Encoding', 'gzip'); res.setHeader('Vary', 'Accept-Encoding');
+        return send.call(this, buf);
+      }
+    } catch (e) { /* fall through to the plain response */ }
+    return send.call(this, body);
+  };
+  next();
+});
+app.post('/api/chat', rl(30, 60e3));
 app.use('/api', (req, res, next) => {
   if (db && db.settings.maintenance && !req.path.startsWith('/admin') && req.path !== '/settings' && req.path !== '/webhook') return res.status(503).json({ error: db.settings.maintenanceMsg });
   next();
@@ -193,7 +234,7 @@ function auth(req) {
   const t = (req.headers.authorization || '').replace('Bearer ', '');
   try { return jwt.verify(t, JWT_SECRET); } catch { fail('Login required', 401); }
 }
-const user = req => { const p = auth(req); const u = db.users[p.id]; if (!u || p.admin) fail('Login required', 401); if (u.banned) fail('Account banned', 403); return u; };
+const user = req => { const p = auth(req); const u = db.users[p.id]; if (!u || p.admin || (p.pv || 0) !== (u.pv || 0)) fail('Login required', 401); if (u.banned) fail('Account banned', 403); return u; };
 const admin = req => { const p = auth(req); if (!p.admin) fail('Admin only', 403); };
 const total = u => u.dep + u.win + u.bonus;
 const pub = u => ({ id: u.id, username: u.username, dep: u.dep, win: u.win, bonus: u.bonus, total: total(u), matches: u.matches, kills: u.kills, earning: u.earning, refCode: u.username, name: [u.firstName, u.lastName].filter(Boolean).join(' ') });
@@ -218,23 +259,87 @@ app.post('/api/signup', wrap(async (req, res) => {
   if (Object.values(db.users).some(u => u.username === username)) fail('Username already taken');
   if (Object.values(db.users).some(u => u.phone === phone)) fail('This mobile number is already registered');
   if (Object.values(db.users).some(u => u.email === email)) fail('This email is already registered');
-  const u = { id: uid(), username, firstName, lastName, phone, email, hash: bcrypt.hashSync(password, 8), dep: 0, win: 0, bonus: 0, matches: 0, kills: 0, earning: 0, createdAt: Date.now(), referredBy: null, refPaid: false };
+  const u = { id: uid(), username, firstName, lastName, phone, email, hash: bcrypt.hashSync(password, 10), dep: 0, win: 0, bonus: 0, matches: 0, kills: 0, earning: 0, createdAt: Date.now(), referredBy: null, refPaid: false };
   if (ref) { const r = Object.values(db.users).find(x => x.username === ref); if (r && r.id !== u.id) u.referredBy = r.id; }
   const sb = num(db.settings.signupBonus);
   if (sb > 0 && u.referredBy) { u.bonus += sb; tx(u, 'credit', 'bonus', sb, 'Register bonus'); }
   db.users[u.id] = u;
   await save();
   tg(`🆕 New user: ${u.username}` + (u.referredBy ? ' (referred)' : '') + `\nTotal users: ${Object.keys(db.users).length}`);
-  res.json({ token: jwt.sign({ id: u.id }, JWT_SECRET, { expiresIn: '60d' }), user: pub(u) });
+  res.json({ token: jwt.sign({ id: u.id, pv: u.pv || 0 }, JWT_SECRET, { expiresIn: '60d' }), user: pub(u) });
 }));
 
+
+// ====== SIGN IN WITH GOOGLE (free; uses Google's tokeninfo endpoint, no extra package) ======
+const googleId = () => ((db && db.settings.googleClientId) || GOOGLE_CLIENT_ID || '').trim();
+const googleOn = () => !!googleId() && !(db && db.settings.features && db.settings.features.google === false);
+const gCodes = new Map(); // one-time codes (60 s) handed to the browser after Google redirects back
+const gCookie = req => (/(?:^|;\s*)g_csrf_token=([^;]+)/.exec(req.headers.cookie || '') || [])[1];
+async function verifyGoogle(idToken) {
+  const r = await fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(idToken));
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.aud !== googleId() || !/^(https:\/\/)?accounts\.google\.com$/.test(j.iss || '') || String(j.email_verified) !== 'true' || !j.email || +j.exp * 1000 < Date.now()) fail('Google sign-in failed. Please try again.', 401);
+  return { sub: String(j.sub), email: String(j.email).toLowerCase(), name: String(j.name || ''), given: String(j.given_name || ''), family: String(j.family_name || '') };
+}
+const sessionFor = u => ({ token: jwt.sign({ id: u.id, pv: u.pv || 0 }, JWT_SECRET, { expiresIn: '60d' }), user: pub(u) });
+// Google redirects the browser here (POST). We verify, then bounce back to the app with a one-time code.
+app.post('/api/google/redirect', (req, res) => lock(async () => {
+  try {
+    if (!googleOn()) throw new Error('off');
+    const b = req.body || {}; if (!b.g_csrf_token || b.g_csrf_token !== gCookie(req)) throw new Error('csrf');
+    const g = await verifyGoogle(String(b.credential || ''));
+    const code = crypto.randomBytes(16).toString('hex');
+    gCodes.set(code, { g, at: Date.now() }); if (gCodes.size > 500) for (const [k, v] of gCodes) if (Date.now() - v.at > 60e3) gCodes.delete(k);
+    res.redirect('/#/gc/' + code);
+  } catch (e) { console.error('google redirect:', e.message); res.redirect('/#/gerr'); }
+}));
+app.post('/api/google/exchange', wrap(async (req, res) => {
+  if (!googleOn()) fail('Google sign-in is not enabled', 403);
+  const code = String(req.body.code || ''), e = gCodes.get(code); gCodes.delete(code);
+  if (!e || Date.now() - e.at > 60e3) fail('Google sign-in expired. Please try again.', 401);
+  const g = e.g, users = Object.values(db.users);
+  const u = users.find(x => x.googleId === g.sub) || users.find(x => x.email === g.email);
+  if (u) {
+    if (u.banned) fail('Account banned', 403);
+    if (!u.googleId) { u.googleId = g.sub; await save(); }
+    return res.json(sessionFor(u));
+  }
+  // brand-new user: needs a username + mobile number once (wallet and withdraw need them)
+  const base = (g.email.split('@')[0] || 'player').toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 14) || 'player';
+  let sug = base.length >= 3 ? base : base + 'play'; while (users.some(x => x.username === sug)) sug = base.slice(0, 14) + Math.floor(100 + Math.random() * 900);
+  res.json({ needProfile: true, pending: jwt.sign({ gp: 1, ...g }, JWT_SECRET, { expiresIn: '15m' }), email: g.email, name: g.name, suggest: sug });
+}));
+app.post('/api/google/complete', wrap(async (req, res) => {
+  if (!googleOn()) fail('Google sign-in is not enabled', 403);
+  let g; try { g = jwt.verify(String(req.body.pending || ''), JWT_SECRET); if (!g.gp) throw 0; } catch { fail('Google sign-in expired. Please try again.', 401); }
+  const username = String(req.body.username || '').trim().toLowerCase(), ref = String(req.body.ref || '').trim().toLowerCase();
+  const phone = String(req.body.phone || '').replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '');
+  if (!/^[a-z0-9_]{3,20}$/.test(username)) fail('Username 3-20 chars (a-z, 0-9, _)');
+  if (!/^[6-9]\d{9}$/.test(phone)) fail('Enter a valid 10-digit mobile number');
+  const users = Object.values(db.users);
+  if (users.some(x => x.username === username)) fail('Username already taken');
+  if (users.some(x => x.phone === phone)) fail('This mobile number is already registered');
+  if (users.some(x => x.email === g.email || x.googleId === g.sub)) fail('This Google account is already registered. Go back and sign in again.');
+  const u = { id: uid(), username, firstName: (g.given || g.name || username).slice(0, 30), lastName: (g.family || '').slice(0, 30), phone, email: g.email, googleId: g.sub, hash: bcrypt.hashSync(crypto.randomBytes(24).toString('hex'), 10), dep: 0, win: 0, bonus: 0, matches: 0, kills: 0, earning: 0, createdAt: Date.now(), referredBy: null, refPaid: false };
+  if (ref) { const r = users.find(x => x.username === ref); if (r) u.referredBy = r.id; }
+  const sb = num(db.settings.signupBonus);
+  if (sb > 0 && u.referredBy) { u.bonus += sb; tx(u, 'credit', 'bonus', sb, 'Register bonus'); }
+  db.users[u.id] = u; await save();
+  tg(`🆕 New user (Google): ${u.username}` + (u.referredBy ? ' (referred)' : '') + `\nTotal users: ${Object.keys(db.users).length}`);
+  res.json(sessionFor(u));
+}));
+
+const loginFails = new Map();
 app.post('/api/login', wrap(async (req, res) => {
   const idn = String(req.body.username || '').trim().toLowerCase();
+  const fk = idn.slice(0, 60), nowT = Date.now(), fl = (loginFails.get(fk) || []).filter(t => nowT - t < 15 * 60e3);
+  if (fl.length >= 8) fail('Too many wrong attempts for this account. Try again in 15 minutes.', 429);
   const digits = idn.replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '');
   const u = Object.values(db.users).find(x => x.username === idn || (x.email && x.email === idn) || (x.phone && digits && x.phone === digits));
-  if (!u || !bcrypt.compareSync(String(req.body.password || ''), u.hash)) fail('Wrong login details or password', 401);
+  if (!u || !bcrypt.compareSync(String(req.body.password || ''), u.hash)) { fl.push(nowT); if (loginFails.size > 5000) loginFails.clear(); loginFails.set(fk, fl); fail('Wrong login details or password', 401); }
+  loginFails.delete(fk);
   if (u.banned) fail('Account banned', 403);
-  res.json({ token: jwt.sign({ id: u.id }, JWT_SECRET, { expiresIn: '60d' }), user: pub(u) });
+  res.json({ token: jwt.sign({ id: u.id, pv: u.pv || 0 }, JWT_SECRET, { expiresIn: '60d' }), user: pub(u) });
 }));
 
 app.get('/api/me', wrap(async (req, res) => res.json(pub(user(req)))));
@@ -242,7 +347,7 @@ app.get('/api/me', wrap(async (req, res) => res.json(pub(user(req)))));
 // ====== PUBLIC / HOME ======
 app.get('/api/settings', wrap(async (req, res) => {
   const s = db.settings;
-  res.json({ maintenance: s.maintenance, maintenanceMsg: s.maintenanceMsg, banners: s.banners, images: s.images || {}, dailyReward: s.dailyReward, withdrawFee: s.withdrawFee, rules: s.rules, telegram: s.telegram, whatsapp: s.whatsapp, appName: s.appName, pushEnabled: s.pushEnabled !== false, logo: s.logo, announcement: s.announcement, depositBonus: s.depositBonus, minDeposit: s.minDeposit, maxDeposit: s.maxDeposit, minWithdraw: s.minWithdraw, referrerBonus: s.referrerBonus, signupBonus: s.signupBonus, referralMinEntry: s.referralMinEntry, about: s.about, faq: s.faq, terms: s.terms, privacy: s.privacy, contact: s.contact });
+  res.json({ maintenance: s.maintenance, maintenanceMsg: s.maintenanceMsg, banners: s.banners, images: s.images || {}, dailyReward: s.dailyReward, withdrawFee: s.withdrawFee, rules: s.rules, telegram: s.telegram, whatsapp: s.whatsapp, appName: s.appName, pushEnabled: s.pushEnabled !== false, logo: s.logo, announcement: s.announcement, depositBonus: s.depositBonus, minDeposit: s.minDeposit, maxDeposit: s.maxDeposit, minWithdraw: s.minWithdraw, referrerBonus: s.referrerBonus, signupBonus: s.signupBonus, referralMinEntry: s.referralMinEntry, about: s.about, faq: s.faq, terms: s.terms, privacy: s.privacy, contact: s.contact, googleClientId: googleId(), features: s.features, theme: s.theme || {}, menuLinks: s.menuLinks || [], chatEnabled: s.chatEnabled !== false, chatQuick: s.chatQuick || [], chatHours: s.chatHours || '', faqList: s.faqList || [] });
 }));
 
 app.get('/api/games', wrap(async (req, res) => {
@@ -396,7 +501,7 @@ function bonusFor(amount) {
 async function zapPost(endpoint, body) {
   let r;
   try {
-    r = await fetch(`${ZAPUPI_API}/${endpoint}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ zap_key: ZAPUPI_KEY, ...body }), signal: AbortSignal.timeout(15000) });
+    r = await fetch(`${ZAPUPI_API}/${endpoint}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ zap_key: ZAPUPI_KEY, ...body }), signal: AbortSignal.timeout(8000) });
   } catch (e) { fail('Payment gateway unreachable, try again', 502); }
   const j = await r.json().catch(() => null);
   if (!j || typeof j !== 'object') fail('Payment gateway returned an invalid reply', 502);
@@ -407,6 +512,7 @@ app.post('/api/deposit', wrap(async (req, res) => {
   const amount = Math.floor(num(req.body.amount));
   if (amount < db.settings.minDeposit || amount > db.settings.maxDeposit) fail(`Amount ${db.settings.minDeposit}-${db.settings.maxDeposit}`);
   if (!ZAPUPI_KEY) fail('Payment gateway not configured', 503);
+  if (db.deposits.filter(x => x.uid === u.id && x.status === 'pending' && Date.now() - x.at < 30 * 60e3).length >= 5) fail('Too many unfinished payments. Please finish one or wait a few minutes.', 429);
   const orderId = 'ORD' + Date.now() + crypto.randomBytes(3).toString('hex'); // unique per payment
   // Save the pending order FIRST, so a webhook can never arrive for an order we don't know about
   const d = { id: orderId, uid: u.id, amount, status: 'pending', at: Date.now() };
@@ -497,11 +603,11 @@ app.post('/api/withdraw', wrap(async (req, res) => {
   if (amount < db.settings.minWithdraw) fail('Minimum withdraw ₹' + db.settings.minWithdraw);
   if (amount > u.win) fail('Win balance is too low');
   if (db.withdrawals.some(w => w.uid === u.id && w.status === 'pending')) fail('You already have a pending request');
-  const today = new Date().toDateString();
-  if (db.withdrawals.filter(w => w.uid === u.id && new Date(w.at).toDateString() === today && w.status !== 'rejected').length >= num(db.settings.maxWithdrawPerDay, 1)) fail('Daily withdraw limit reached');
+  const today = istDay();
+  if (db.withdrawals.filter(w => w.uid === u.id && istDay(w.at) === today && w.status !== 'rejected').length >= num(db.settings.maxWithdrawPerDay, 1)) fail('Daily withdraw limit reached');
   const fee = Math.round(amount * num(db.settings.withdrawFee)) / 100;
   u.win -= amount; tx(u, 'debit', 'win', amount, 'Withdraw request');
-  db.withdrawals.push({ id: Math.floor(1e4 + Math.random() * 9e4), uid: u.id, username: u.username, method, upi, amount, fee, payout: amount - fee, status: 'pending', at: Date.now() });
+  db.withdrawals.push({ id: wid(), uid: u.id, username: u.username, method, upi, amount, fee, payout: amount - fee, status: 'pending', at: Date.now() });
   await save();
   tg(`💸 New withdrawal request\nUser: ${u.username}\nAmount: ₹${amount} (fee ₹${fee}, pay ₹${amount - fee})\nUPI: ${upi}`);
   res.json({ ok: true, user: pub(u) });
@@ -516,7 +622,7 @@ app.post('/api/admin/login', wrap(async (req, res) => {
 }));
 app.get('/api/admin/stats', wrap(async (req, res) => {
   admin(req);
-  res.json({ dbKB: Math.round(JSON.stringify(db).length / 1024), banned: Object.values(db.users).filter(u => u.banned).length, liabilities: Object.values(db.users).reduce((a, u) => a + u.win + u.dep + u.bonus, 0), pendingDeposits: db.deposits.filter(d => d.status === 'pending').length, pushUsers: Object.values(db.users).filter(u => u.push && u.push.length).length, openTickets: db.tickets.filter(t => t.status === 'open').length, users: Object.keys(db.users).length, matches: db.matches.length, pendingWithdraw: db.withdrawals.filter(w => w.status === 'pending').length, depositTotal: db.deposits.filter(d => d.status === 'approved').reduce((a, d) => a + d.amount, 0), withdrawTotal: db.withdrawals.filter(w => w.status === 'approved').reduce((a, d) => a + d.amount, 0) });
+  res.json({ dbKB: Math.round(JSON.stringify(db).length / 1024), banned: Object.values(db.users).filter(u => u.banned).length, liabilities: Object.values(db.users).reduce((a, u) => a + u.win + u.dep + u.bonus, 0), pendingDeposits: db.deposits.filter(d => d.status === 'pending').length, pushUsers: Object.values(db.users).filter(u => u.push && u.push.length).length, openTickets: db.tickets.filter(t => t.chat && t.msgs.some(m => m.from === 'user' && m.at > (t.adminSeenAt || 0))).length, users: Object.keys(db.users).length, matches: db.matches.length, pendingWithdraw: db.withdrawals.filter(w => w.status === 'pending').length, depositTotal: db.deposits.filter(d => d.status === 'approved').reduce((a, d) => a + d.amount, 0), withdrawTotal: db.withdrawals.filter(w => w.status === 'approved').reduce((a, d) => a + d.amount, 0) });
 }));
 app.get('/api/admin/users', wrap(async (req, res) => { admin(req); res.json(Object.values(db.users).map(u => ({ ...pub(u), banned: !!u.banned, createdAt: u.createdAt, push: (u.push || []).length }))); }));
 app.post('/api/admin/user/:id', wrap(async (req, res) => {
@@ -565,6 +671,7 @@ app.post('/api/admin/match', wrap(async (req, res) => {
 app.post('/api/admin/match/:id/status', wrap(async (req, res) => {
   admin(req);
   const m = db.matches.find(x => x.id === req.params.id); if (!m) fail('No match', 404);
+  if (!['upcoming', 'ongoing'].includes(m.status)) fail('Only upcoming or ongoing matches can be changed');
   if (['upcoming', 'ongoing'].includes(req.body.status)) m.status = req.body.status;
   await save(); res.json({ ok: true });
 }));
@@ -667,6 +774,7 @@ app.post('/api/admin/match/:id/result', wrap(async (req, res) => {
   admin(req);
   const m = db.matches.find(x => x.id === req.params.id); if (!m) fail('No match', 404);
   if (m.status === 'resulted') fail('Already resulted');
+  if (m.status === 'cancelled') fail('This match was cancelled and refunded');
   const rows = Array.isArray(req.body.results) ? req.body.results : [];
   const seen = new Set(), maxRP = Math.max(num(m.prize), ...(m.rankPrizes || []), 0);
   rows.forEach(r => {
@@ -707,6 +815,15 @@ app.post('/api/admin/settings', wrap(async (req, res) => {
   const s = req.body || {};
   ['appName', 'logo', 'announcement', 'maintenanceMsg', 'rules', 'telegram', 'whatsapp', 'about', 'faq', 'terms', 'privacy', 'contact'].forEach(k => { if (typeof s[k] === 'string') db.settings[k] = s[k]; });
   ['dailyReward', 'withdrawFee', 'maxWithdrawPerDay', 'signupBonus', 'referrerBonus', 'referralMinEntry', 'minDeposit', 'maxDeposit', 'minWithdraw'].forEach(k => { if (s[k] !== undefined) db.settings[k] = num(s[k]); });
+  if (typeof s.googleClientId === 'string') db.settings.googleClientId = s.googleClientId.trim().slice(0, 200);
+  ['chatAutoReply', 'chatHours'].forEach(k => { if (typeof s[k] === 'string') db.settings[k] = s[k].slice(0, 400); });
+  if (typeof s.chatEnabled === 'boolean') db.settings.chatEnabled = s.chatEnabled;
+  if (Array.isArray(s.chatCanned)) db.settings.chatCanned = s.chatCanned.map(x => String(x).trim().slice(0, 300)).filter(Boolean).slice(0, 15);
+  if (Array.isArray(s.chatQuick)) db.settings.chatQuick = s.chatQuick.map(x => String(x).trim().slice(0, 60)).filter(Boolean).slice(0, 12);
+  if (Array.isArray(s.faqList)) db.settings.faqList = s.faqList.filter(x => x && x.q && x.a).map(x => ({ q: String(x.q).slice(0, 150), a: String(x.a).slice(0, 800) })).slice(0, 30);
+  if (Array.isArray(s.menuLinks)) db.settings.menuLinks = s.menuLinks.filter(x => x && x.label && /^https?:\/\//i.test(String(x.url || ''))).map(x => ({ label: String(x.label).slice(0, 40), url: String(x.url).slice(0, 400) })).slice(0, 8);
+  if (s.features && typeof s.features === 'object') { const f = {}; ['addCash', 'withdraw', 'daily', 'referral', 'promo', 'leaderboard', 'google', 'rules'].forEach(k => { f[k] = s.features[k] !== false; }); db.settings.features = f; }
+  if (s.theme && typeof s.theme === 'object') { const th = {}; ['bg', 's1', 's2', 'line', 'acc', 'lime', 'gold', 'hd'].forEach(k => { if (/^#[0-9a-fA-F]{6}$/.test(String(s.theme[k] || ''))) th[k] = s.theme[k]; }); db.settings.theme = th; }
   if (typeof s.maintenance === 'boolean') db.settings.maintenance = s.maintenance;
   if (typeof s.pushEnabled === 'boolean') db.settings.pushEnabled = s.pushEnabled;
   if (s.images && typeof s.images === 'object') { const o = {}; ['loginBg','addCash','refer','promo','wallet','profile','paid','free'].forEach(k => { if (typeof s.images[k] === 'string' && s.images[k].length < 600) o[k] = s.images[k].trim(); }); db.settings.images = o; }
@@ -735,10 +852,11 @@ app.post('/api/password', wrap(async (req, res) => {
   const u = user(req);
   if (!bcrypt.compareSync(String(req.body.old || ''), u.hash)) fail('Old password wrong');
   if (String(req.body.new || '').length < 6) fail('New password min 6 chars');
-  u.hash = bcrypt.hashSync(String(req.body.new), 8); await save(); res.json({ ok: true });
+  u.hash = bcrypt.hashSync(String(req.body.new), 10); u.pv = (u.pv || 0) + 1; await save();
+  res.json({ ok: true, token: jwt.sign({ id: u.id, pv: u.pv }, JWT_SECRET, { expiresIn: '60d' }) });
 }));
 app.post('/api/daily', wrap(async (req, res) => {
-  const u = user(req); const r = num(db.settings.dailyReward); const today = new Date().toDateString();
+  const u = user(req); const r = num(db.settings.dailyReward); const today = istDay();
   if (r <= 0) fail('Daily reward is turned off');
   if (u.lastDaily === today) fail('Today’s reward is already claimed. Come back tomorrow');
   u.lastDaily = today; u.bonus += r; tx(u, 'credit', 'bonus', r, 'Daily reward'); await save();
@@ -756,7 +874,7 @@ app.post('/api/promo', wrap(async (req, res) => {
 }));
 app.get('/api/stats', wrap(async (req, res) => {
   const u = user(req); const wins = db.txns.filter(t => t.uid === u.id && t.type === 'prize').length;
-  res.json({ ...pub(u), wins, winRate: u.matches ? Math.round(wins / u.matches * 100) : 0, ign: u.ign || '', avatar: u.avatar || 'a1', dailyDone: u.lastDaily === new Date().toDateString(), referrals: Object.values(db.users).filter(x => x.referredBy === u.id).length });
+  res.json({ ...pub(u), wins, winRate: u.matches ? Math.round(wins / u.matches * 100) : 0, ign: u.ign || '', avatar: u.avatar || 'a1', dailyDone: u.lastDaily === istDay(), referrals: Object.values(db.users).filter(x => x.referredBy === u.id).length });
 }));
 // ====== TRUST (public, real data only) ======
 const maskN = n => { n = String(n || ''); return n.length <= 3 ? (n[0] || '?') + '**' : n.slice(0, 2) + '***' + n.slice(-1); };
@@ -773,18 +891,7 @@ app.get('/api/results', wrap(async (req, res) => {
 app.get('/api/top-players', wrap(async (req, res) => {
   user(req); res.json(Object.values(db.users).sort((a, b) => b.earning - a.earning).slice(0, 20).map(u => ({ name: u.username, earning: u.earning, kills: u.kills, matches: u.matches, avatar: u.avatar || 'a1' })));
 }));
-app.get('/api/tickets', wrap(async (req, res) => { const u = user(req); res.json(db.tickets.filter(t => t.uid === u.id && !t.chat).reverse()); }));
-app.post('/api/ticket', wrap(async (req, res) => {
-  const u = user(req); const t = db.tickets.find(x => x.id === req.body.id && x.uid === u.id);
-  const text = String(req.body.text || '').trim().slice(0, 500); if (!text) fail('Enter a message');
-  if (t) { t.msgs.push({ from: 'user', text, at: Date.now() }); t.status = 'open'; }
-  else db.tickets.push({ id: uid(), uid: u.id, username: u.username, subject: String(req.body.subject || 'Support').slice(0, 60), msgs: [{ from: 'user', text, at: Date.now() }], status: 'open', at: Date.now() });
-  await save();
-  tg(`🎫 Support ticket from ${u.username}\n${text.slice(0, 300)}`);
-  res.json({ ok: true });
-}));
-
-// ====== LIVE CHAT (WhatsApp-style support) — stored inside tickets (chat:true) ======
+// ====== LIVE CHAT (WhatsApp-style support): one thread per user, stored in db.tickets (chat:true) ======
 const chatOf = (u, create) => {
   let t = db.tickets.find(x => x.uid === u.id && x.chat);
   if (!t && create) { t = { id: uid(), uid: u.id, username: u.username, subject: '💬 Live Chat', msgs: [], status: 'open', at: Date.now(), chat: true, userSeenAt: 0, adminSeenAt: 0 }; db.tickets.push(t); }
@@ -797,7 +904,7 @@ app.get('/api/chat', wrap(async (req, res) => {
 }));
 app.get('/api/chat/unread', wrap(async (req, res) => { const u = user(req); const t = chatOf(u); res.json({ n: t ? t.msgs.filter(m => m.from === 'admin' && m.at > (t.userSeenAt || 0)).length : 0 }); }));
 app.post('/api/chat', wrap(async (req, res) => {
-  const u = user(req); const text = String(req.body.text || '').trim().slice(0, 500); if (!text) fail('Enter a message');
+  const u = user(req); if (db.settings.chatEnabled === false) fail('Live chat is turned off right now', 403); const text = String(req.body.text || '').trim().slice(0, 500); if (!text) fail('Enter a message');
   const t = chatOf(u, true), now = Date.now();
   if (t.msgs.filter(m => m.from === 'user' && now - m.at < 30e3).length >= 6) fail('Please slow down, you are sending messages too fast');
   t.msgs.push({ from: 'user', text, at: now }); t.status = 'open'; t.at = now; t.userSeenAt = now;
@@ -829,7 +936,7 @@ app.get('/api/admin/user/:id/detail', wrap(async (req, res) => {
 app.post('/api/admin/user/:id/password', wrap(async (req, res) => {
   admin(req); const u = db.users[req.params.id]; if (!u) fail('No user', 404);
   if (String(req.body.password || '').length < 6) fail('Min 6 chars');
-  u.hash = bcrypt.hashSync(String(req.body.password), 8); log('Password reset: ' + u.username); await save(); res.json({ ok: true });
+  u.hash = bcrypt.hashSync(String(req.body.password), 10); u.pv = (u.pv || 0) + 1; log('Password reset: ' + u.username); await save(); res.json({ ok: true });
 }));
 app.post('/api/admin/deposit/:id/recheck', wrap(async (req, res) => {
   admin(req); const d = db.deposits.find(x => x.id === req.params.id); if (!d) fail('No deposit', 404);
@@ -849,12 +956,30 @@ app.post('/api/admin/promo', wrap(async (req, res) => {
   log('Promo created ' + code); await save(); res.json({ ok: true });
 }));
 app.delete('/api/admin/promo/:code', wrap(async (req, res) => { admin(req); db.promos = db.promos.filter(p => p.code !== req.params.code); await save(); res.json({ ok: true }); }));
-app.get('/api/admin/tickets', wrap(async (req, res) => { admin(req); res.json(db.tickets.slice().reverse()); }));
-app.post('/api/admin/ticket/:id', wrap(async (req, res) => {
-  admin(req); const t = db.tickets.find(x => x.id === req.params.id); if (!t) fail('No ticket', 404);
-  if (req.body.text) { t.msgs.push({ from: 'admin', text: String(req.body.text).slice(0, 500), at: Date.now() }); notify([t.uid], 'Support replied 💬', String(req.body.text).slice(0, 120)); t.adminSeenAt = Date.now(); }
-  if (req.body.status) t.status = req.body.status;
+app.get('/api/admin/chats', wrap(async (req, res) => {
+  admin(req);
+  res.json(db.tickets.filter(t => t.chat && t.msgs.length).map(t => {
+    const last = t.msgs[t.msgs.length - 1];
+    return { id: t.id, uid: t.uid, username: t.username, status: t.status, at: last.at, last: { from: last.from, text: last.text.slice(0, 80) }, unread: t.msgs.filter(m => m.from === 'user' && m.at > (t.adminSeenAt || 0)).length };
+  }).sort((a, b) => b.at - a.at));
+}));
+app.get('/api/admin/chat/:id', wrap(async (req, res) => {
+  admin(req); const t = db.tickets.find(x => x.id === req.params.id && x.chat); if (!t) fail('No chat', 404);
+  const lastUser = [...t.msgs].reverse().find(m => m.from === 'user');
+  if (lastUser && (t.adminSeenAt || 0) < lastUser.at) { t.adminSeenAt = lastUser.at; await save(); }
+  const u = db.users[t.uid];
+  res.json({ id: t.id, uid: t.uid, username: t.username, status: t.status, userSeenAt: t.userSeenAt || 0, msgs: t.msgs, user: u ? { phone: u.phone, email: u.email, dep: u.dep, win: u.win, bonus: u.bonus, matches: u.matches } : null });
+}));
+app.post('/api/admin/chat/:id', wrap(async (req, res) => {
+  admin(req); const t = db.tickets.find(x => x.id === req.params.id && x.chat); if (!t) fail('No chat', 404);
+  const text = String(req.body.text || '').trim().slice(0, 500), now = Date.now();
+  if (text) { t.msgs.push({ from: 'admin', text, at: now }); t.msgs = t.msgs.slice(-300); t.at = now; t.adminSeenAt = now; t.status = 'open'; notify([t.uid], 'Support replied 💬', text.slice(0, 120)); }
+  if (req.body.status === 'open' || req.body.status === 'closed') t.status = req.body.status;
   await save(); res.json({ ok: true });
+}));
+app.delete('/api/admin/chat/:id', wrap(async (req, res) => {
+  admin(req); const t = db.tickets.find(x => x.id === req.params.id && x.chat); if (!t) fail('No chat', 404);
+  t.msgs = []; t.status = 'closed'; log('Chat cleared: ' + t.username); await save(); res.json({ ok: true });
 }));
 app.post('/api/admin/user/:id/notify', wrap(async (req, res) => {
   admin(req); const u = db.users[req.params.id]; if (!u) fail('No user', 404);
@@ -943,14 +1068,25 @@ app.get('/img/:id', async (req, res) => {
   try {
     const d = await redis.get('img:' + req.params.id.replace(/[^a-z0-9]/gi, ''));
     if (!d || typeof d !== 'string') return res.status(404).end();
-    res.set({ 'Content-Type': d.slice(5, d.indexOf(';')), 'Cache-Control': 'public,max-age=31536000,immutable' });
+    res.set({ 'Content-Type': d.slice(5, d.indexOf(';')), 'Cache-Control': 'public,max-age=31536000,immutable', 'Content-Security-Policy': "default-src 'none'; sandbox" });
     res.send(Buffer.from(d.slice(d.indexOf(',') + 1), 'base64'));
   } catch { res.status(500).end(); }
 });
 
 app.use('/assets', express.static(path.join(__dirname, 'assets'), { maxAge: '1h' }));
-app.get('/admin', (q, r) => r.sendFile(path.join(__dirname, 'admin.html')));
-app.get('/', (q, r) => r.sendFile(path.join(__dirname, 'index.html')));
+const htmlPage = file => { // pre-compressed page with ETag (revalidated on every open, so updates are instant)
+  const raw = fsRaw.readFileSync(path.join(__dirname, file));
+  const gz = zlib.gzipSync(raw, { level: 9 });
+  const etag = '"' + crypto.createHash('sha1').update(raw).digest('base64url').slice(0, 20) + '"';
+  return (req, res) => {
+    res.set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', ETag: etag, Vary: 'Accept-Encoding' });
+    if (req.headers['if-none-match'] === etag) return res.status(304).end();
+    if (/\bgzip\b/.test(req.headers['accept-encoding'] || '')) { res.set('Content-Encoding', 'gzip'); return res.end(gz); }
+    res.end(raw);
+  };
+};
+app.get('/admin', htmlPage('admin.html'));
+app.get('/', htmlPage('index.html'));
 app.get('/favicon.ico', (q, r) => r.status(204).end());
 app.get('/health', (q, r) => r.send('ok'));
 

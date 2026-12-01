@@ -65,3 +65,24 @@ You get an alert for: new user, successful deposit, deposit needing manual revie
 ## Notes
 - A free Render service sleeps after 15 minutes of inactivity, so the first load is slow. Data stays safe in Upstash.
 - Real-money deposits and withdrawals depend on your ZapUPI setup. Check the legal and age requirements for your region yourself.
+
+## Sign in with Google (free)
+1. Google Cloud Console → APIs & Services → Credentials → **Create OAuth client ID → Web application**.
+2. Authorized JavaScript origins: your `BASE_URL` (e.g. `https://yourapp.onrender.com`).
+3. Authorized redirect URIs: `BASE_URL/api/google/redirect`.
+4. Paste the Client ID in **Admin → Customize App → Sign in with Google** (or set the `GOOGLE_CLIENT_ID` env var on Render).
+
+New Google users pick a username and add a mobile number once; returning users sign in directly. Existing users with the same email are linked automatically.
+
+## Live support chat
+The old ticket system is removed. Users chat with support from **Menu → Help and support**; admins reply from **Admin → Live Support** (WhatsApp-style inbox, saved replies, read ticks, mark resolved). Old tickets are merged into each user's chat automatically on the first start.
+
+## Customize App (Admin)
+Colours/theme presets, show/hide features (Add cash, Withdraw, Daily reward, Refer, Promo, Leaderboard, Rules, Google), chat settings, FAQ editor, extra menu links and app images.
+
+## What is new in this version
+- Sign in with Google, live support chat (old tickets merged), Customize App page in admin.
+- New dark "Arena" look for the user app; admin is white by default with a moon button for black mode.
+- Admin remembers the page on refresh and back button (/admin#/users, /admin#/tickets/<id>).
+- Faster: gzip for pages and API, ETag revalidation, service worker caching for icons/fonts and an offline-friendly app shell.
+- Icons (icon-192.png, icon-512.png, icon-maskable-512.png, apple-touch-icon.png) are not part of this zip; keep your existing ones next to server.js.
