@@ -397,6 +397,15 @@ button,.mc,.gc,.mi2,.mt button{-webkit-user-select:none;user-select:none}
 .jb1{background:#15803D}.jb2{background:var(--acc)}
 .q6 button:hover{background:var(--acc);color:#fff}
 .tag.bad{background:#FF6B7A26;color:#FF8A95}
+
+.ann{cursor:pointer;-webkit-tap-highlight-color:transparent}.ann:active{filter:brightness(1.12)}
+.nc{margin:0 16px;padding:22px 20px;background:#F3F4F6;color:#1F2937;border-radius:18px;font-size:17px;line-height:1.75;white-space:pre-wrap;word-break:break-word}
+/* login / sign-up: dark page like the rest of the app (the light card made the white text invisible) */
+.auth.lt{background:transparent!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;box-shadow:none!important;border-radius:0!important;margin:0 auto!important;padding-bottom:120px!important}
+.auth.lt .pill{background:var(--s1);border-color:rgba(255,255,255,.16)}
+.auth.lt .alt{display:block;position:relative;z-index:2;color:var(--ink)!important;font-size:15px;margin-top:22px}
+.auth.lt .alt button{color:var(--cy)!important;font-weight:800;text-decoration:underline;padding:6px 4px}
+.auth.lt a,.auth.lt .chk a{color:var(--cy)}
 </style></head><body>
 <div id="app"></div>
 <script>
@@ -452,8 +461,8 @@ setInterval(tick,30000);
 const V={};
 const ST=['ongoing','upcoming','resulted'];
 const TAB={joinings:'home',txns:'menu',modes:'home',help:'menu',match:'home',join:'home',home:'home',mode:'home',mine:'home',notif:'home',earn:'earn',board:'board',menu:'menu',wallet:'menu',addcash:'menu',withdraw:'menu',results:'menu'};
-const PARENT={joinings:'home',txns:'wallet',modes:'home',help:'menu',match:'home',join:'home',mode:'home',mine:'home',notif:'home',wallet:'menu',addcash:'wallet',withdraw:'wallet',results:'menu'};
-const toHash=(n,a={})=>'#/'+({home:'',earn:'earn',board:'leaderboard/'+(a.r||'weekly'),menu:'menu',mode:'game/'+encodeURIComponent(a.g||'')+'/'+(a.st||'upcoming')+(a.k?'/'+a.k:''),modes:'modes/'+(a.k=='free'?'free':'paid'),joinings:'joinings/'+encodeURIComponent(a.id||'')+(a.mine?'/mine':''),txns:'txns/'+(a.t||'all'),mine:'my-matches/'+(a.st||'upcoming'),help:'help',match:'match/'+encodeURIComponent(a.id||''),join:'join/'+encodeURIComponent(a.id||''),wallet:'wallet',addcash:'add-cash',withdraw:'withdraw',notif:'notifications',results:'results'}[n]??'');
+const PARENT={joinings:'home',txns:'wallet',modes:'home',help:'menu',match:'home',join:'home',mode:'home',mine:'home',notif:'home',wallet:'menu',addcash:'wallet',withdraw:'wallet',results:'menu',announce:'home'};
+const toHash=(n,a={})=>'#/'+({home:'',earn:'earn',board:'leaderboard/'+(a.r||'weekly'),menu:'menu',mode:'game/'+encodeURIComponent(a.g||'')+'/'+(a.st||'upcoming')+(a.k?'/'+a.k:''),modes:'modes/'+(a.k=='free'?'free':'paid'),joinings:'joinings/'+encodeURIComponent(a.id||'')+(a.mine?'/mine':''),txns:'txns/'+(a.t||'all'),mine:'my-matches/'+(a.st||'upcoming'),help:'help',match:'match/'+encodeURIComponent(a.id||''),join:'join/'+encodeURIComponent(a.id||''),wallet:'wallet',addcash:'add-cash',withdraw:'withdraw',notif:'notifications',results:'results',announce:'announcement'}[n]??'');
 function fromHash(){
   const p=location.hash.replace(/^#\/?/,'').split('/').map(x=>{try{return decodeURIComponent(x)}catch{return x}}),k=p[0]||'';
   if(k=='game'&&p[1])return{n:'mode',a:{g:p[1],st:ST.includes(p[2])?p[2]:'upcoming',k:['paid','free'].includes(p[3])?p[3]:''}};
@@ -464,7 +473,7 @@ function fromHash(){
   if(k=='join'&&p[1])return{n:'join',a:{id:p[1]}};
   if(k=='my-matches')return{n:'mine',a:{st:ST.includes(p[1])?p[1]:'upcoming'}};
   if(k=='leaderboard')return{n:'board',a:{r:['weekly','monthly','all'].includes(p[1])?p[1]:'weekly'}};
-  const m={help:'help',earn:'earn',menu:'menu',wallet:'wallet','add-cash':'addcash',withdraw:'withdraw',notifications:'notif',results:'results'}[k];
+  const m={help:'help',earn:'earn',menu:'menu',wallet:'wallet','add-cash':'addcash',withdraw:'withdraw',notifications:'notif',results:'results',announcement:'announce'}[k];
   return{n:m||'home',a:{}}}
 async function draw(){document.querySelectorAll('.sheet').forEach(x=>x.remove());clearInterval(S.sl);clearInterval(S.ct);const my=S.dr=(S.dr||0)+1;document.documentElement.classList.add('ld');S.shown=false;
   const c=S.hc[location.hash||'#/'];
@@ -564,7 +573,7 @@ function fixture(m){
   <span class="mbd"><strong>${esc(m.title)} ${sid(m)}</strong><small>Time : ${dd} at ${tt}</small>
   <span class="g3"><span><small>Prize pool</small><b>${coinI}${cn(m.prize)}</b></span><span><small>Per kill</small><b>${coinI}${cn(m.perKill)}</b></span><span><small>Entry fee</small><b>${fee}</b></span></span>
   <span class="g3 g3b"><span><small>Type</small><b>${esc(m.type)}</b></span><span><small>Entry per player</small><b>${fee}</b></span><span><small>Map</small><b>${esc(m.map||'TBA')}</b></span></span>
-  <span class="fr"><span class="fl"><span class="bar"><u style="width:${pct}%"></u></span><span class="spl"><em>${sp}</em><i>${m.filled}/${m.capacity}</i></span></span><span class="jb${btn[1]?' dim':''}">${btn[0]}</span></span></span></button>`}
+  <span class="fr">${m.status=='resulted'||m.status=='cancelled'?`<span class="fl"><span class="spl"><em>${sp}</em></span></span>`:`<span class="fl"><span class="bar"><u style="width:${pct}%"></u></span><span class="spl"><em>${sp}</em><i>${m.filled}/${m.capacity}</i></span></span>`}<span class="jb${btn[1]?' dim':''}">${btn[0]}</span></span></span></button>`}
 const bindM=ms=>{applyStagger('.mc[data-id]');A.querySelectorAll('.mc[data-id]').forEach(b=>{const go=()=>nav('match',{id:b.dataset.id});b.onclick=go;b.onpointerenter=()=>api('/match/'+encodeURIComponent(b.dataset.id)).catch(()=>{})})};
 const STS=[['ongoing','Ongoing'],['upcoming','Upcoming'],['resulted','Resulted']];
 async function matchesBy(path,st){if(st!='resulted')return api(path+'status='+st);const [a,b]=await Promise.all([api(path+'status=resulted'),api(path+'status=cancelled').catch(()=>[])]);return [...a,...b].sort((x,y)=>y.time-x.time)}
@@ -584,15 +593,15 @@ V.home=async()=>{
   mount(`<div class="hd">${av(st.username)}<div class="who"><small>${esc(S.set.appName||'WolfClash')}</small><b>${esc(st.username)}</b></div>
     <button class="coin" id="cn" aria-label="Wallet balance ${rs(st.total)}">${coin}${Math.round(st.total*100)/100}</button>
     <button class="bell" id="bl" aria-label="Notifications">${ic(P.bell)}${unread?'<i></i>':''}</button></div>
-  ${S.set.announcement?`<div class="ann">${ic(P.mega)}<p>${esc(S.set.announcement)}</p></div>`:''}
+  ${S.set.announcement?`<div class="ann" id="annb" role="button" tabindex="0" aria-label="Open announcement">${ic(P.mega)}<p>${esc(S.set.announcement)}</p></div>`:''}
   <section class="slr" aria-label="Offers"><div class="trk">${slides}</div>${bn.length>1?`<div class="dots">${bn.map((_,i)=>`<i class="${i?'':'on'}"></i>`).join('')}</div>`:''}</section>
   <h2 class="sec c">My Matches</h2><div class="mt">${tiles.map(x=>`<button class="cut" data-s="${x[0]}">${ic(x[2],`style="background:${x[4]}"`)}<small>${x[1]}</small></button>`).join('')}</div>
-  <h2 class="sec">Esports Games</h2>${gs.length?`<div class="gg">${gs.map(g=>`<button class="gc cut" data-g="${esc(g.id)}" ${g.image?`style="background-image:url('${esc(g.image)}')"`:''}><span class="gl"><b>${esc(g.name)}</b><span class="ct"><i></i>${g.count||0}</span></span></button>`).join('')}</div>`:'<div class="empty">Games will be added soon.</div>'}
+  <h2 class="sec">Matches</h2>${(()=>{const im=S.set.images||{},fc=gs.reduce((n,g)=>n+(+g.freeCount||0),0),pc=gs.reduce((n,g)=>n+(+g.paidCount||0),0),cd=(k,t,c)=>`<button class="gc cut" data-k="${k}" ${im[k]?`style="background-image:url('${esc(im[k])}')"`:''}><span class="gl"><b>${t}</b><span class="ct"><i></i>${c}</span></span></button>`;return gs.length?`<div class="gg">${cd('free','FREE MATCHES',fc)}${cd('paid','PAID MATCHES',pc)}</div>`:'<div class="empty">Matches will be added soon.</div>'})()}
   ${wl}`);
   applyStagger('.gg .gc, .wlist .wr');
-  $('#cn').onclick=()=>nav('wallet');$('#bl').onclick=()=>nav('notif');
+  $('#cn').onclick=()=>nav('wallet');$('#bl').onclick=()=>nav('notif');const ab=$('#annb');if(ab){ab.onclick=()=>nav('announce');ab.onkeydown=e=>{if(e.key=='Enter')nav('announce')}}
   A.querySelectorAll('.mt [data-s]').forEach(b=>b.onclick=()=>nav('mine',{st:b.dataset.s}));
-  A.querySelectorAll('.gc').forEach(b=>{b.onclick=()=>nav('mode',{g:b.dataset.g});b.onpointerenter=()=>api('/matches?game='+encodeURIComponent(b.dataset.g)+'&status=upcoming').catch(()=>{})});
+  A.querySelectorAll('.gc').forEach(b=>{b.onclick=()=>nav('modes',{k:b.dataset.k})});
   A.querySelectorAll('.more').forEach(b=>b.onclick=()=>openUrl(b.dataset.l));
   const trk=A.querySelector('.trk'),dots=[...A.querySelectorAll('.dots i')];
   if(dots.length){trk.addEventListener('scroll',()=>{const i=Math.round(trk.scrollLeft/trk.clientWidth);dots.forEach((d,k)=>d.classList.toggle('on',k==i))},{passive:true});
@@ -648,9 +657,9 @@ window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();S.inst=e});
 V.modes=async({k='paid'})=>{
   const gs=await api('/games');S.games=gs;
   const tt=k=='free'?'FREE MATCHES':'PAID MATCHES';
-  mount(sub(tt)+`<div class="hero"><small>${tt}</small><h2>Choose a Mode</h2><p>Pick a mode to see its open and upcoming tournaments</p></div>`+(gs.length?`<div class="mg">${gs.map(g=>`<button class="mcard" data-g="${esc(g.id)}"${g.image?` style="background-image:url('${esc(g.image)}')"`:''}><span class="mct"><i></i>${(k=='free'?g.freeCount:g.paidCount)||0}</span><span class="mcn">${esc(g.name)}</span></button>`).join('')}</div>`:'<div class="empty">Modes will be added soon.</div>'));
-  applyStagger('.mg .mcard');
-  A.querySelectorAll('.mcard').forEach(b=>b.onclick=()=>nav('mode',{g:b.dataset.g,st:'upcoming',k}))};
+  mount(sub(tt)+`<h2 class="sec">Esports Games</h2>`+(gs.length?`<div class="gg">${gs.map(g=>`<button class="gc cut" data-g="${esc(g.id)}" ${g.image?`style="background-image:url('${esc(g.image)}')"`:''}><span class="gl"><b>${esc(g.name)}</b><span class="ct"><i></i>${(k=='free'?g.freeCount:g.paidCount)||0}</span></span></button>`).join('')}</div>`:'<div class="empty">Modes will be added soon.</div>'));
+  applyStagger('.gg .gc');
+  A.querySelectorAll('.gc').forEach(b=>b.onclick=()=>nav('mode',{g:b.dataset.g,st:'upcoming',k}))};
 
 /* ---------- mode page and my matches ---------- */
 V.mode=async({g,st='upcoming',k=''})=>{
@@ -674,7 +683,7 @@ V.match=async({id})=>{
   const ib=(a,b)=>`<div class="ib"><small>${a}</small><b>${esc(b)}</b></div>`;
   const prizes=(m.rankPrizes||[]).length?`<table class="rt"><tr><th>Rank</th><th>Prize</th></tr>${m.rankPrizes.map((p,i)=>`<tr><td>#${i+1}</td><td>${rs(p)}</td></tr>`).join('')}</table>${m.splitPrize&&sz>1?'<p class="why">Prize is split equally within the team.</p>':''}`:'';
   const room=m.room?(m.room.hidden?`<div class="room">Room details appear shortly before the match starts. You’ll get a notification.</div>`:`<div class="room">Room ID <b>${esc(m.room.id)}</b><br>Password <b>${esc(m.room.pass||m.room.password||'')}</b></div>`):'';
-  const rows=m.status=='resulted'&&Array.isArray(m.result)?[...m.result].sort((a,b)=>(a.rank||99)-(b.rank||99)):[];
+  const rows=m.status=='resulted'&&Array.isArray(m.result)?(a=>{const w=a.filter(x=>+x.prize>0);return w.length?w:a.slice(0,3)})([...m.result].sort((a,b)=>(a.rank||99)-(b.rank||99))):[];
   const res=rows.length?`<h2 class="sec">Result</h2><div class="pass"><table class="rt"><tr><th>Rank</th><th>Player</th><th>Kills</th><th>Prize</th></tr>${rows.slice(0,50).map(x=>`<tr class="${x.rank&&x.rank<=3?'podium':''} ${x.username===me?'me':''}"><td>${x.rank?'#'+x.rank:'-'}</td><td>${esc(x.ign||mask(x.username))}${x.username===me?' <span class="tag">You</span>':''}</td><td>${x.kills}</td><td>${rs(x.prize)}</td></tr>`).join('')}</table></div>`:'';
   const ref=m.status=='cancelled'?'<div class="refund" style="margin:0 16px 14px">Match cancelled. The entry fee was refunded to every player.</div>':'';
   const canJoin=m.status=='upcoming'&&!full&&(my.length?(sz>1&&my.length<sz):true);
@@ -830,9 +839,12 @@ V.withdraw=async()=>{
   A.querySelectorAll('.q6 button').forEach(b=>b.onclick=()=>{$('#am').value=b.dataset.v;upd()});
   $('#am').oninput=upd;$('#up').oninput=upd;upd();$('#cn').onclick=goBack;
   $('#go').onclick=async()=>{$('#go').disabled=true;try{await api('/withdraw',{amount:+$('#am').value,method:'UPI',upi:$('#up').value.trim()});toast('Withdrawal requested');nav('wallet',{},1)}catch(e){$('#er').textContent=e.message;$('#go').disabled=false}};bindChk()};
+V.announce=async()=>{
+  const t=String(S.set.announcement||'').trim();
+  mount(sub('Notification')+(t?`<div class="nc">${esc(t)}</div>`:'<div class="empty">No announcement right now.</div>'))};
 V.notif=async()=>{
   const nt=await api('/notifications');try{localStorage.setItem('nseen',String(Date.now()))}catch{}
-  mount(sub('Notifications')+(nt.length?`<div class="pass">${nt.map(n=>`<div class="h"><div><b>${esc(n.title||'Update')}</b><small style="font-size:14px;color:var(--ink)">${esc(n.msg||n.body||n.text||n.message||'')}</small><small>${n.at?ago(n.at):''}</small></div></div>`).join('')}</div>`:'<div class="empty">No notifications yet.</div>'));
+  mount(sub('Notifications')+(nt.length?`<div class="pass">${nt.map(n=>`<div class="h"><div><b>${esc(n.title||'Update')}</b><small style="font-size:14px;color:var(--ink);white-space:pre-wrap;word-break:break-word">${esc(n.msg||n.body||n.text||n.message||'')}</small><small>${n.at?ago(n.at):''}</small></div></div>`).join('')}</div>`:'<div class="empty">No notifications yet.</div>'));
   applyStagger('.pass .h')};
 V.results=async()=>{
   const rows=await api('/results');
@@ -1037,18 +1049,24 @@ document.addEventListener('pointerdown',e=>{
 function permGate(){
   return new Promise(done=>{
     try{
-      if(!PUSH.ok()||S.set.pushEnabled===false||Notification.permission!='default'||localStorage.getItem('pgate'))return done();
+      if(!PUSH.ok()||S.set.pushEnabled===false||Notification.permission=='granted'||localStorage.getItem('pgate'))return done();
       const ov=document.createElement('div');
       ov.style.cssText='position:fixed;inset:0;z-index:99999;background:#071426;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:28px;color:#fff';
       const logo=/^https:\/\//.test(S.set.logo||'')?`<img src="${esc(S.set.logo)}" alt="" style="width:96px;height:96px;border-radius:24px;object-fit:cover;margin-bottom:18px">`:'';
       ov.innerHTML=`${logo}<h1 style="font-size:26px;margin:0 0 10px">Turn on notifications</h1><p style="font-size:16px;line-height:1.5;color:#9FB0C8;max-width:340px;margin:0 0 26px">Get room ID, match start, results and wallet alerts, even when the app is closed.</p><button id="pgy" style="width:100%;max-width:340px;padding:14px;border-radius:14px;background:#86E01E;color:#14300A;font-weight:800;font-size:16px;border:0">Allow</button><button id="pgn" style="width:100%;max-width:340px;padding:14px;margin-top:10px;border-radius:14px;background:#1E293B;color:#fff;font-weight:700;font-size:16px;border:0">Not now</button>`;
       document.body.appendChild(ov);
-      const fin=()=>{ov.remove();done()};
+      const fin=()=>{document.removeEventListener('visibilitychange',chk);ov.remove();done()};
+      const chk=()=>{if(!document.hidden&&Notification.permission=='granted')fin()};
+      document.addEventListener('visibilitychange',chk);
       document.getElementById('pgn').onclick=()=>{try{localStorage.setItem('pgate','1')}catch{}fin()};
       document.getElementById('pgy').onclick=async()=>{
+        if(Notification.permission=='denied'){
+          document.getElementById('pgy').style.display='none';
+          document.querySelector('#pgn').insertAdjacentHTML('beforebegin','<ol style="text-align:left;font-size:15px;line-height:1.7;color:#CBD5E1;max-width:340px;margin:0 0 18px 18px;padding:0"><li>Open phone <b>Settings → Apps → this app → Notifications</b></li><li>Switch notifications <b>On</b></li><li>Come back here, the app will open</li></ol>');return}
         document.getElementById('pgy').disabled=true;
         try{await Notification.requestPermission()}catch{}
         if(Notification.permission=='default'){document.getElementById('pgy').disabled=false;return} // system box dismissed: stay on this screen
+        if(Notification.permission=='denied'){document.getElementById('pgy').disabled=false;document.getElementById('pgy').click();return}
         fin()};
     }catch{done()}
   });

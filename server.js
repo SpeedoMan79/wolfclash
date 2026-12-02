@@ -50,7 +50,7 @@ const DEFAULT = () => ({
     { id: 'g2', name: 'PER KILL MATCHES', image: '' },
     { id: 'g3', name: 'LONE WOLF 2v2', image: '' }
   ],
-  matches: [], joins: [], deposits: [], withdrawals: [], txns: [], notices: [], promos: [], tickets: [], logs: [], schedules: [],
+  matches: [], joins: [], deposits: [], withdrawals: [], txns: [], notices: [], promos: [], tickets: [], logs: [], schedules: [], autoNotifs: [],
   adminPush: [], adminAlerts: [],
   settings: {
     appName: 'WolfClash', logo: '', announcement: 'Welcome! Play fair.',
@@ -364,6 +364,8 @@ app.get('/api/matches', wrap(async (req, res) => {
   const u = (() => { try { return user(req); } catch { return null; } })();
   const { game, status = 'upcoming' } = req.query;
   let list = db.matches.filter(m => (!game || m.gameId === game) && m.status === status);
+  if (status === 'resulted') list = list.filter(m => db.joins.some(j => j.matchId === m.id)); // no players = not shown
+  if (status === 'cancelled') list = list.filter(m => m.refunded === undefined || m.refunded > 0);
   list.sort((a, b) => status === 'resulted' ? b.time - a.time : a.time - b.time);
   res.json(list.slice(0, 100).map(m => matchView(m, u)));
 }));
@@ -691,11 +693,22 @@ function cancelAndRefund(m, msg) {
   const fee = num(m.fee), js = db.joins.filter(j => j.matchId === m.id);
   const seen = new Set(); // a user can hold several seats: refund each seat’s fee, but reduce the matches count only once
   js.forEach(j => { const u = db.users[j.uid]; if (u) { if (fee > 0) { u.dep += fee; tx(u, 'credit', 'dep', fee, 'Refund: ' + m.title); } if (!seen.has(j.uid)) { seen.add(j.uid); u.matches = Math.max(0, u.matches - 1); } } });
-  notify([...new Set(js.map(j => j.uid))], 'Match cancelled: ' + m.title, msg || 'Entry fee has been refunded.');
+  if (js.length) notify([...new Set(js.map(j => j.uid))], 'Match cancelled: ' + m.title, msg || 'Entry fee has been refunded.');
   db.joins = db.joins.filter(j => j.matchId !== m.id);
-  m.status = 'cancelled'; m.cancelledAt = Date.now();
+  m.status = 'cancelled'; m.cancelledAt = Date.now(); m.refunded = js.length;
   return js.length;
 }
+// delete a match for good; unfinished matches are cancelled and refunded first
+function removeMatch(m) {
+  if (m.status === 'upcoming' || m.status === 'ongoing') cancelAndRefund(m);
+  db.joins = db.joins.filter(j => j.matchId !== m.id);
+  db.matches = db.matches.filter(x => x.id !== m.id);
+}
+app.post('/api/admin/matches/delete', wrap(async (req, res) => {
+  admin(req); const ids = new Set((Array.isArray(req.body.ids) ? req.body.ids : []).map(String)); if (!ids.size) fail('Select matches');
+  const list = db.matches.filter(m => ids.has(m.id)); list.forEach(removeMatch);
+  log('Deleted ' + list.length + ' match(es)'); await save(); res.json({ ok: true, deleted: list.length });
+}));
 app.post('/api/admin/match/:id/cancel', wrap(async (req, res) => {
   admin(req);
   const m = db.matches.find(x => x.id === req.params.id); if (!m || m.status === 'resulted' || m.status === 'cancelled') fail('Cannot cancel');
@@ -707,19 +720,22 @@ app.post('/api/admin/match/:id/cancel', wrap(async (req, res) => {
 const DAY = 864e5;
 function autoProcessMatches() {
   const now = Date.now(); let changed = 0;
+  const before = db.matches.length; db.matches = db.matches.filter(m => !(m.status === 'cancelled' && m.autoCancelled)); changed += before - db.matches.length; // clear old auto-cancelled matches
   for (const m of db.matches.slice()) {
     if (m.status !== 'upcoming' || !m.time || m.time > now) continue;
     if (db.joins.filter(j => j.matchId === m.id).length >= m.slots * sizeOf(m)) continue; // full: the admin handles it
     const n = cancelAndRefund(m, 'The match did not fill up, so it was cancelled and your entry fee was refunded. A new match has been scheduled for the next date at the same time.');
-    if (m.scheduleId) { m.autoCancelled = true; log(`Auto-cancel (not full) + refund ${n} player(s): ${m.title} (the daily schedule will create the next match automatically)`); changed++; tg(`❌ Match auto-cancelled (not full): ${m.title}\nRefunded ${n} player(s). The daily schedule will create the next one.`); continue; }
+    if (m.scheduleId) {
+      if (n > 0) { log(`Auto-cancel (not full) + refund ${n} player(s): ${m.title} (the daily schedule will create the next match automatically)`); tg(`❌ Match auto-cancelled (not full): ${m.title}\nRefunded ${n} player(s).`); }
+      db.matches = db.matches.filter(x => x.id !== m.id); changed++; continue; // removed from the matches list (no alert if nobody joined)
+    }
     let t = m.time + DAY; while (t <= now) t += DAY; // next date, same time (always in the future)
-    const { id, status, cancelledAt, result, fullNotified, rescheduledTo, autoCancelled, ...rest } = m;
+    const { id, status, cancelledAt, result, fullNotified, rescheduledTo, autoCancelled, refunded, ...rest } = m;
     const nm = { ...rest, id: uid(), status: 'upcoming', time: t };
     if (m.regDeadline) nm.regDeadline = m.regDeadline + (t - m.time);
     db.matches.push(nm);
-    m.autoCancelled = true; m.rescheduledTo = nm.id;
-    log(`Auto-cancel (not full) + refund ${n} player(s): ${m.title} -> new match ${fT(t)}`);
-    tg(`❌ Match auto-cancelled (not full): ${m.title}\nRefunded ${n} player(s). New match: ${fT(t)}`);
+    db.matches = db.matches.filter(x => x.id !== m.id);
+    if (n > 0) { log(`Auto-cancel (not full) + refund ${n} player(s): ${m.title} -> new match ${fT(t)}`); tg(`❌ Match auto-cancelled (not full): ${m.title}\nRefunded ${n} player(s). New match: ${fT(t)}`); }
     changed++;
   }
   return changed;
@@ -727,32 +743,66 @@ function autoProcessMatches() {
 
 // ====== DAILY SCHEDULE: matches are created automatically every day (time in IST) ======
 const IST_MS = 19800000;
+const timeLabel = ms => new Date(ms + IST_MS).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' }).toUpperCase();
+function slotMinutes(s) {
+  const st = String(s.time || '').match(/^(\d{1,2}):(\d{2})$/); if (!st || +st[1] > 23 || +st[2] > 59) return [];
+  const start = +st[1] * 60 + +st[2], en = String(s.endTime || '').match(/^(\d{1,2}):(\d{2})$/), gap = Math.floor(num(s.gapMins));
+  if (!en || !(gap >= 5)) return [start];
+  let end = +en[1] * 60 + +en[2]; if (end < start) end += 1440;
+  const out = []; for (let t = start; t <= end && out.length < 96; t += gap) out.push(t);
+  return out;
+}
 function runSchedules() {
   const now = Date.now(); let made = 0;
   for (const s of db.schedules || []) {
     if (!s.active) continue;
-    const [hh, mm] = String(s.time || '').split(':').map(Number);
-    if (!(hh >= 0 && hh < 24 && mm >= 0 && mm < 60)) continue;
+    const slots = slotMinutes(s); if (!slots.length) continue;
     const horizon = Math.min(72, Math.max(1, num(s.aheadHours, 24))) * 36e5;
-    const ist = new Date(now + IST_MS);
-    for (let off = 0; off <= 3; off++) {
-      const base = Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate() + off, hh, mm) - IST_MS;
+    const ist = new Date(now + IST_MS), gm = (db.games || []).find(g => g.id === s.gameId);
+    for (let off = 0; off <= 3; off++) for (const mins of slots) {
+      const base = Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate() + off, 0, mins) - IST_MS;
       if (base <= now || base > now + horizon) continue;
       if (Array.isArray(s.days) && s.days.length && !s.days.includes(new Date(base + IST_MS).getUTCDay())) continue;
       if (db.matches.some(m => m.scheduleId === s.id && m.time === base)) continue; // not re-created even if the match was cancelled or resulted
       s.seq = (s.seq || 0) + 1;
-      const title = String(s.title || 'Match').replace('{n}', String(s.seq + num(s.startNo)));
+      let raw = String(s.title || '').trim() || (gm ? gm.name : 'Match');
+      if (!/\{n\}|\{time\}/.test(raw) && slots.length > 1) raw += ' {time}';
+      const title = raw.replace('{n}', String(s.seq + num(s.startNo))).replace('{time}', timeLabel(base));
       db.matches.push({ id: uid(), status: 'upcoming', scheduleId: s.id, gameId: s.gameId, title, image: s.image || '', time: base, prize: num(s.prize), perKill: num(s.perKill), fee: num(s.fee), type: s.type || 'Solo', map: s.map || '', slots: Math.max(1, Math.floor(num(s.slots, 20))),
         regDeadline: num(s.regMins) > 0 ? base - num(s.regMins) * 6e4 : 0, roomShowMins: Math.max(0, Math.floor(num(s.roomShowMins))), roomId: '', roomPass: '', rankPrizes: (s.rankPrizes || []).map(x => num(x)).filter(x => x > 0).slice(0, 50), splitPrize: !!s.splitPrize });
-      log(`Auto-schedule: ${title} -> ${fT(base)}`); made++;
+      made++;
     }
   }
   return made;
 }
+
+// ====== AUTO NOTIFICATIONS: admin picks time (IST), frequency and message ======
+function broadcast(title, body, image) {
+  db.notices.unshift({ id: uid(), title, body, image: image || '', at: Date.now() });
+  db.notices = db.notices.slice(0, 500);
+  return queuePush(null, title, body, image);
+}
+const istKey = ms => new Date(ms + IST_MS).toISOString().slice(0, 10);
+function runAutoNotifs() {
+  const now = Date.now(); let sent = 0;
+  const ist = new Date(now + IST_MS), nowMin = ist.getUTCHours() * 60 + ist.getUTCMinutes(), today = istKey(now), dow = ist.getUTCDay();
+  for (const a of db.autoNotifs || []) {
+    if (!a.active) continue;
+    const [hh, mm] = String(a.time || '').split(':').map(Number); if (!(hh >= 0 && hh < 24 && mm >= 0 && mm < 60)) continue;
+    const t = hh * 60 + mm;
+    if (nowMin < t || nowMin >= t + 60) continue; // fires within an hour after the chosen time (covers a sleeping server)
+    if (a.lastKey === today) continue;
+    if (a.freq === 'once' && a.date !== today) continue;
+    if (a.freq === 'days' && !(a.days || []).includes(dow)) continue;
+    a.lastKey = today; if (a.freq === 'once') a.active = false;
+    broadcast(a.title, a.body, a.image); sent++;
+  }
+  return sent;
+}
 function runAutoMatches() {
   if (!db) return;
   lock(async () => {
-    try { if (autoProcessMatches() + runSchedules()) await save(); }
+    try { if (autoProcessMatches() + runSchedules() + runAutoNotifs()) await save(); }
     catch (e) { console.error('auto match job failed:', e.message); }
   });
 }
@@ -762,16 +812,15 @@ app.get('/api/admin/schedules', wrap(async (req, res) => { admin(req); res.json(
 app.post('/api/admin/schedule', wrap(async (req, res) => {
   admin(req); const b = req.body;
   const tm = String(b.time || '').match(/^(\d{1,2}):(\d{2})$/); if (!tm || +tm[1] > 23 || +tm[2] > 59) fail('Enter the time in HH:MM format (IST)');
-  if (!String(b.title || '').trim()) fail('Title do');
   if (!(SZ[b.type || 'Solo'])) fail('Invalid type');
-  const data = { active: b.active !== false, gameId: b.gameId || '', title: String(b.title).trim().slice(0, 120), image: b.image || '', time: tm[1].padStart(2, '0') + ':' + tm[2],
+  const data = { active: b.active !== false, gameId: b.gameId || '', title: String(b.title || '').trim().slice(0, 120), endTime: /^\d{1,2}:\d{2}$/.test(String(b.endTime || '')) ? String(b.endTime).padStart(5, '0') : '', gapMins: Math.max(0, Math.floor(num(b.gapMins))), image: b.image || '', time: tm[1].padStart(2, '0') + ':' + tm[2],
     days: (Array.isArray(b.days) ? b.days : []).map(Number).filter(d => d >= 0 && d <= 6), type: b.type || 'Solo', map: String(b.map || ''), slots: Math.max(1, Math.floor(num(b.slots, 20))),
     fee: num(b.fee), prize: num(b.prize), perKill: num(b.perKill), regMins: Math.max(0, Math.floor(num(b.regMins))), roomShowMins: Math.max(0, Math.floor(num(b.roomShowMins))),
     aheadHours: Math.min(72, Math.max(1, Math.floor(num(b.aheadHours, 24)))), startNo: Math.max(0, Math.floor(num(b.startNo))),
     rankPrizes: (Array.isArray(b.rankPrizes) ? b.rankPrizes : []).map(x => num(x)).filter(x => x > 0).slice(0, 50), splitPrize: !!b.splitPrize };
   if (b.id) { const s = db.schedules.find(x => x.id === b.id); if (!s) fail('No schedule', 404); Object.assign(s, data); }
   else db.schedules.push({ id: uid(), seq: 0, ...data });
-  log('Daily schedule saved: ' + data.title + ' @ ' + data.time);
+  log('Daily schedule saved: ' + (data.title || 'auto title') + ' @ ' + data.time + (data.endTime ? ' to ' + data.endTime + ' every ' + data.gapMins + ' min' : ''));
   const created = runSchedules(); await save(); res.json({ ok: true, created });
 }));
 app.post('/api/admin/schedule/:id/toggle', wrap(async (req, res) => {
@@ -779,6 +828,22 @@ app.post('/api/admin/schedule/:id/toggle', wrap(async (req, res) => {
   s.active = !s.active; log('Daily schedule ' + (s.active ? 'ON' : 'OFF') + ': ' + s.title); const created = s.active ? runSchedules() : 0; await save(); res.json({ ok: true, active: s.active, created });
 }));
 app.delete('/api/admin/schedule/:id', wrap(async (req, res) => { admin(req); db.schedules = db.schedules.filter(x => x.id !== req.params.id); log('Daily schedule deleted'); await save(); res.json({ ok: true }); }));
+app.get('/api/admin/autonotifs', wrap(async (req, res) => { admin(req); res.json(db.autoNotifs || []); }));
+app.post('/api/admin/autonotif', wrap(async (req, res) => {
+  admin(req); const b = req.body; db.autoNotifs = db.autoNotifs || [];
+  const tm = String(b.time || '').match(/^(\d{1,2}):(\d{2})$/); if (!tm || +tm[1] > 23 || +tm[2] > 59) fail('Choose a time');
+  const title = String(b.title || '').trim().slice(0, 100), body = String(b.body || '').trim().slice(0, 500);
+  if (!title) fail('Title required'); if (!['daily', 'once', 'days'].includes(b.freq)) fail('Choose how often');
+  const days = (Array.isArray(b.days) ? b.days : []).map(Number).filter(d => d >= 0 && d <= 6);
+  if (b.freq === 'days' && !days.length) fail('Select at least one day');
+  const time = tm[1].padStart(2, '0') + ':' + tm[2], ist = new Date(Date.now() + IST_MS);
+  if (b.freq === 'once' && +tm[1] * 60 + +tm[2] < ist.getUTCHours() * 60 + ist.getUTCMinutes()) fail('That time has already passed today. Choose a later time or pick Daily.');
+  const data = { title, body, time, freq: b.freq, days: b.freq === 'days' ? days : [], date: b.freq === 'once' ? istKey(Date.now()) : '', active: true, lastKey: '' };
+  if (b.id) { const a = db.autoNotifs.find(x => x.id === b.id); if (!a) fail('Not found', 404); Object.assign(a, data); } else db.autoNotifs.push({ id: uid(), ...data });
+  log('Auto notification saved: ' + title + ' @ ' + time); await save(); res.json({ ok: true });
+}));
+app.post('/api/admin/autonotif/:id/toggle', wrap(async (req, res) => { admin(req); const a = (db.autoNotifs || []).find(x => x.id === req.params.id); if (!a) fail('Not found', 404); a.active = !a.active; a.lastKey = ''; await save(); res.json({ ok: true, active: a.active }); }));
+app.delete('/api/admin/autonotif/:id', wrap(async (req, res) => { admin(req); db.autoNotifs = (db.autoNotifs || []).filter(x => x.id !== req.params.id); await save(); res.json({ ok: true }); }));
 app.post('/api/admin/schedules/run', wrap(async (req, res) => { admin(req); const created = runSchedules(); if (created) await save(); res.json({ ok: true, created }); }));
 // results: [{uid, kills, prize}]
 app.post('/api/admin/match/:id/result', wrap(async (req, res) => {
@@ -888,7 +953,7 @@ app.get('/api/stats', wrap(async (req, res) => {
   res.json({ ...pub(u), wins, winRate: u.matches ? Math.round(wins / u.matches * 100) : 0, ign: u.ign || '', avatar: u.avatar || 'a1', dailyDone: u.lastDaily === istDay(), referrals: Object.values(db.users).filter(x => x.referredBy === u.id).length });
 }));
 // ====== TRUST (public, real data only) ======
-const maskN = n => { n = String(n || ''); return n.length <= 3 ? (n[0] || '?') + '**' : n.slice(0, 2) + '***' + n.slice(-1); };
+const maskN = n => String(n || 'Player'); // full username shown (same as the leaderboard)
 app.get('/api/trust', wrap(async (req, res) => {
   const pr = db.txns.filter(t => t.type === 'prize');
   res.json({ players: Object.keys(db.users).length, matches: db.matches.filter(m => m.status === 'resulted').length, paid: Math.round(pr.reduce((a, t) => a + t.amt, 0)),
@@ -896,8 +961,9 @@ app.get('/api/trust', wrap(async (req, res) => {
     withdrawals: db.withdrawals.filter(w => w.status === 'approved').sort((a, b) => b.at - a.at).slice(0, 8).map(w => ({ name: maskN(w.username || (db.users[w.uid] && db.users[w.uid].username)), amt: w.payout ?? w.amount, at: w.at })) });
 }));
 app.get('/api/results', wrap(async (req, res) => {
-  res.json(db.matches.filter(m => m.status === 'resulted' && Array.isArray(m.result)).sort((a, b) => b.time - a.time).slice(0, 30)
-    .map(m => ({ id: m.id, title: m.title, type: m.type, map: m.map, time: m.time, prize: m.prize, rows: m.result.slice(0, 20).map(r => ({ rank: r.rank, name: r.ign || maskN(r.username), kills: r.kills, prize: r.prize })) })));
+  const winners = rows => { const all = rows.slice().sort((x, y) => (x.rank || 99) - (y.rank || 99)), w = all.filter(r => num(r.prize) > 0); return (w.length ? w : all.slice(0, 3)).slice(0, 20); };
+  res.json(db.matches.filter(m => m.status === 'resulted' && Array.isArray(m.result) && m.result.length && db.joins.some(j => j.matchId === m.id)).sort((a, b) => b.time - a.time).slice(0, 30)
+    .map(m => ({ id: m.id, title: m.title, type: m.type, map: m.map, time: m.time, prize: m.prize, rows: winners(m.result).map(r => ({ rank: r.rank, name: r.ign || maskN(r.username), kills: r.kills, prize: r.prize })) })));
 }));
 app.get('/api/top-players', wrap(async (req, res) => {
   user(req); res.json(Object.values(db.users).sort((a, b) => b.earning - a.earning).slice(0, 20).map(u => ({ name: u.username, earning: u.earning, kills: u.kills, matches: u.matches, avatar: u.avatar || 'a1' })));
@@ -1015,8 +1081,7 @@ app.get('/api/admin/notices', wrap(async (req, res) => { admin(req); res.json(db
 app.delete('/api/admin/notice/:id', wrap(async (req, res) => { admin(req); db.notices = db.notices.filter(n => n.id !== req.params.id); await save(); res.json({ ok: true }); }));
 app.delete('/api/admin/match/:id', wrap(async (req, res) => {
   admin(req); const m = db.matches.find(x => x.id === req.params.id); if (!m) fail('No match', 404);
-  if (m.status !== 'resulted' && db.joins.some(j => j.matchId === m.id)) fail('Players have joined. Use Cancel + Refund');
-  db.matches = db.matches.filter(x => x.id !== m.id); db.joins = db.joins.filter(j => j.matchId !== m.id); await save(); res.json({ ok: true });
+  removeMatch(m); log('Match deleted: ' + m.title); await save(); res.json({ ok: true });
 }));
 app.post('/api/admin/broadcast-bonus', wrap(async (req, res) => {
   admin(req); const a = num(req.body.amount); if (a <= 0) fail('Amount?');
