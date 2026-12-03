@@ -15,6 +15,9 @@ try { webpush = require('web-push'); } catch { console.warn('!!! web-push packag
 // GOOGLE_CLIENT_ID (optional: enables Sign in with Google; can also be pasted in Admin > Customize)
 // ZAPUPI_API (optional, default https://pay.zapupi.com/api), ALLOW_ZAPUPI_TEST=1 (only to accept test-mode payments in production)
 const crypto = require('crypto');
+// Android app notifications (Firebase). Set FIREBASE_SERVICE_ACCOUNT (the service-account JSON) on Render to enable.
+let fcm = null;
+try { if (process.env.FIREBASE_SERVICE_ACCOUNT) { const fb = require('firebase-admin'); fb.initializeApp({ credential: fb.credential.cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)) }); fcm = fb.messaging(); console.log('FCM ready'); } } catch (e) { console.warn('FCM init failed:', e.message); }
 const zlib = require('zlib');
 const fsRaw = require('fs');
 const IS_PROD = !!process.env.RENDER || process.env.NODE_ENV === 'production';
@@ -134,7 +137,7 @@ async function sendAll(targets, payload) {
   const dead = [];
   for (let i = 0; i < targets.length; i += 20) {
     await Promise.all(targets.slice(i, i + 20).map(async t => {
-      try { await webpush.sendNotification(t.sub, payload, { TTL: 86400 }); }
+      try { await webpush.sendNotification(t.sub, payload, { TTL: 86400, urgency: 'high' }); }
       catch (e) { if (e.statusCode === 404 || e.statusCode === 410) dead.push(t); else console.warn('push failed', e.statusCode || e.message, String(e.body || '').slice(0, 160)); }
     }));
   }
@@ -146,7 +149,27 @@ async function sendAll(targets, payload) {
     await save().catch(() => {});
   });
 }
-function queuePush(to, title, body, image) {
+function queuePush(to, title, body, image) { queueFcm(to, title, body, image); return queueWebPush(to, title, body, image); }
+function queueFcm(to, title, body, image) {
+  if (!fcm || !db || db.settings.pushEnabled === false) return 0;
+  const ids = Array.isArray(to) ? to : Object.keys(db.users), targets = [];
+  for (const id of ids) { const u = db.users[id]; if (u && !u.banned && u.fcm) for (const t of u.fcm) targets.push({ uid: u.id, token: t.token }); }
+  if (!targets.length) return 0;
+  const img = String(image || '');
+  setImmediate(async () => {
+    const dead = [];
+    try {
+      for (let i = 0; i < targets.length; i += 500) {
+        const chunk = targets.slice(i, i + 500);
+        const r = await fcm.sendEachForMulticast({ tokens: chunk.map(t => t.token), notification: { title: String(title || db.settings.appName).slice(0, 80), body: String(body || '').slice(0, 220), ...(/^https:\/\//.test(img) ? { imageUrl: img } : {}) }, android: { priority: 'high', notification: { channelId: 'wolfclash' } } });
+        r.responses.forEach((x, k) => { if (!x.success && x.error && /not-registered|invalid-registration-token/.test(x.error.code || '')) dead.push(chunk[k]); else if (!x.success) console.warn('fcm failed', x.error && x.error.code); });
+      }
+    } catch (e) { console.error('fcm error', e.message); }
+    if (dead.length) lock(async () => { dead.forEach(t => { const u = db.users[t.uid]; if (u && u.fcm) u.fcm = u.fcm.filter(x => x.token !== t.token); }); await save().catch(() => {}); });
+  });
+  return targets.length;
+}
+function queueWebPush(to, title, body, image) {
   if (!pushReady || !db || db.settings.pushEnabled === false) return 0;
   const targets = pushTargets(to); if (!targets.length) return 0;
   const logo = db.settings.logo || '', img = String(image || '');
@@ -189,7 +212,7 @@ app.use((req, res, next) => {
   if (req.path.startsWith('/api')) res.set('Cache-Control', 'no-store');
   next();
 });
-app.use(cors(BASE_URL ? { origin: BASE_URL } : {}));
+app.use(cors(BASE_URL ? { origin: [BASE_URL, 'https://localhost', 'capacitor://localhost'] } : {})); // localhost = the Android app
 const hits = new Map();
 const rl = (max, ms) => (req, res, next) => {
   if (req.method !== 'POST') return next();
@@ -490,7 +513,7 @@ app.post('/api/push/test', wrap(async (req, res) => {
   const subs = u.push || []; if (!subs.length) fail('No device registered. Turn Push notifications off and on again.', 400);
   const payload = JSON.stringify({ title: 'Notifications are on ✅', body: 'You will now get match, wallet and result alerts.', url: '/', icon: '' });
   let sent = 0, last = '';
-  await Promise.all(subs.map(async s => { try { await webpush.sendNotification(s, payload, { TTL: 300 }); sent++; } catch (e) { last = String(e.statusCode || e.message); console.warn('push test failed', last); if (e.statusCode === 404 || e.statusCode === 410) u.push = (u.push || []).filter(p => p.endpoint !== s.endpoint); } }));
+  await Promise.all(subs.map(async s => { try { await webpush.sendNotification(s, payload, { TTL: 300, urgency: 'high' }); sent++; } catch (e) { last = String(e.statusCode || e.message); console.warn('push test failed', last); if (e.statusCode === 404 || e.statusCode === 410) u.push = (u.push || []).filter(p => p.endpoint !== s.endpoint); } }));
   await save();
   if (!sent) fail('Could not reach your device (' + last + '). Turn notifications off and on again.', 400);
   res.json({ ok: true, sent });
@@ -498,6 +521,14 @@ app.post('/api/push/test', wrap(async (req, res) => {
 app.post('/api/push/unsubscribe', wrap(async (req, res) => {
   const u = user(req), ep = String((req.body && req.body.endpoint) || '');
   if (u.push) { u.push = u.push.filter(p => p.endpoint !== ep); await save(); }
+  res.json({ ok: true });
+}));
+app.post('/api/fcm/register', wrap(async (req, res) => {
+  const u = user(req), t = String((req.body && req.body.token) || '');
+  if (t.length < 50 || t.length > 600) fail('Invalid token');
+  Object.values(db.users).forEach(x => { if (x.fcm) x.fcm = x.fcm.filter(p => p.token !== t); }); // a device belongs to ONE account
+  u.fcm = (u.fcm || []).concat({ token: t, at: Date.now() }).slice(-5);
+  await save();
   res.json({ ok: true });
 }));
 app.get('/manifest.json', (q, r) => { r.type('application/manifest+json'); r.set('Cache-Control', 'no-cache'); r.sendFile(path.join(__dirname, 'manifest.json')); });
@@ -526,6 +557,9 @@ app.post('/api/deposit', wrap(async (req, res) => {
   if (amount < db.settings.minDeposit || amount > db.settings.maxDeposit) fail(`Amount ${db.settings.minDeposit}-${db.settings.maxDeposit}`);
   if (!ZAPUPI_KEY) fail('Payment gateway not configured', 503);
   if (db.deposits.filter(x => x.uid === u.id && x.status === 'pending' && Date.now() - x.at < 30 * 60e3).length >= 5) fail('Too many unfinished payments. Please finish one or wait a few minutes.', 429);
+  // Same amount, still unpaid, made in the last 10 minutes: give back the SAME payment link (no duplicate orders)
+  const same = db.deposits.find(x => x.uid === u.id && x.status === 'pending' && x.amount === amount && x.url && Date.now() - x.at < 10 * 60e3);
+  if (same) return res.json({ orderId: same.id, url: same.url, reused: true });
   const orderId = 'ORD' + Date.now() + crypto.randomBytes(3).toString('hex'); // unique per payment
   // Save the pending order FIRST, so a webhook can never arrive for an order we don't know about
   const d = { id: orderId, uid: u.id, amount, status: 'pending', at: Date.now() };
@@ -545,6 +579,7 @@ app.post('/api/deposit', wrap(async (req, res) => {
     d.status = 'failed'; await save();
     fail('Gateway error: ' + String(j.message || 'try again').slice(0, 100), 502);
   }
+  d.url = url; await save();
   res.json({ orderId, url });
 }));
 
@@ -586,6 +621,20 @@ app.get('/api/deposit/check/:id', wrap(async (req, res) => {
   await settleDeposit(d);
   res.json({ status: d.status, user: pub(u) });
 }));
+
+// Settles every recent unpaid order of this user (used when the app is reopened after paying in a UPI app)
+app.post('/api/deposit/sync', wrap(async (req, res) => {
+  const u = user(req);
+  const mine = db.deposits.filter(x => x.uid === u.id && x.url && ['pending', 'failed'].includes(x.status) && Date.now() - x.at < 24 * 3600e3).slice(-5);
+  let approved = 0;
+  for (const d of mine) { const was = d.status; try { await settleDeposit(d); } catch (e) { console.warn('sync failed', d.id, e.message); } if (was !== 'approved' && d.status === 'approved') approved++; }
+  res.json({ approved, pending: mine.some(d => d.status === 'pending' && Date.now() - d.at < 35 * 60e3), user: pub(u) });
+}));
+// Safety net: even if the webhook never arrives and the user never comes back, credit paid orders within a minute
+async function sweepDeposits() {
+  const list = db.deposits.filter(d => d.url && d.status === 'pending' && Date.now() - d.at > 30e3 && Date.now() - d.at < 3 * 3600e3).slice(-5);
+  for (const d of list) { try { await settleDeposit(d); } catch (e) { console.warn('sweep failed', d.id, e.message); } }
+}
 
 // ZapUPI webhook. The body is only used to learn WHICH order changed; the real status/amount come from the
 // server-to-server order-status call above. ?t=<ZAPUPI_WEBHOOK_TOKEN> keeps random callers out.
@@ -1166,5 +1215,5 @@ app.get('/', htmlPage('index.html'));
 app.get('/favicon.ico', (q, r) => r.status(204).end());
 app.get('/health', (q, r) => r.send('ok'));
 
-if (require.main === module) load().then(initPush).then(() => { runAutoMatches(); setInterval(runAutoMatches, 30e3); return app.listen(PORT, () => console.log('Running on', PORT)); }).catch(e => { console.error('Startup failed (Redis unreachable?):', e.message); process.exit(1); });
+if (require.main === module) load().then(initPush).then(() => { runAutoMatches(); setInterval(runAutoMatches, 30e3); setInterval(() => lock(sweepDeposits).catch(() => {}), 60e3); return app.listen(PORT, () => console.log('Running on', PORT)); }).catch(e => { console.error('Startup failed (Redis unreachable?):', e.message); process.exit(1); });
 module.exports = { app, load, getDb: () => db, autoProcessMatches };

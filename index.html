@@ -886,14 +886,14 @@ V.help=async()=>{
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function checkPending(){if(S.cp)return;S.cp=true;try{await _cp()}finally{S.cp=false}}
 async function _cp(){
-  let id=null;try{id=localStorage.getItem('po')}catch{}if(!id)return;
-  const done=()=>{try{localStorage.removeItem('po')}catch{}};
-  for(let i=0;i<8;i++){
-    try{const r=await api('/deposit/check/'+encodeURIComponent(id));
-      if(r.status=='approved'){done();if(r.user)S.user=r.user;toast('Deposit successful. Wallet updated.');draw();return}
-      if(r.status=='failed'){done();toast('Payment failed. No money was added.');return}
-      if(r.status=='review'){done();toast('Payment is under review. Support will confirm it shortly.');return}
-    }catch(e){if(/not found/i.test(e.message)){done();return}}
+  let had=false;try{had=!!localStorage.getItem('po')}catch{}
+  for(let i=0;i<(had?8:1);i++){
+    try{const r=await api('/deposit/sync',{});
+      if(r.user)S.user=r.user;
+      if(r.approved){try{localStorage.removeItem('po')}catch{}toast('Deposit successful. Wallet updated.');draw();return}
+      if(!r.pending){try{localStorage.removeItem('po')}catch{}return}
+    }catch(e){}
+    if(!had)return;
     await sleep(4000)}
   toast('Payment is still processing. Check Wallet in a minute.')}
 
