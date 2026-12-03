@@ -17,7 +17,7 @@ h1,h2,h3,.disp{font-weight:700}
 button,input{font:inherit;color:inherit}button{cursor:pointer;border:0;background:none}
 :focus-visible{outline:3px solid var(--cy);outline-offset:2px}
 #app{position:relative;max-width:520px;margin:0 auto;min-height:100%;padding-bottom:calc(84px + env(safe-area-inset-bottom));contain:layout style;z-index:1}
-.pg{animation:pgIn .2s var(--ease-out) both;will-change:transform,opacity}.pg.nf{animation:none}html.ld .pg{pointer-events:none}
+.pg{animation:pgIn .2s var(--ease-out) backwards}.pg.nf{animation:none}html.ld .pg{pointer-events:none}
 @keyframes pgIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 .cut{}
 /* header (blue, rounded bottom) */
@@ -221,7 +221,7 @@ input:focus{border-color:var(--cy);outline:none}
 .cta:disabled{opacity:.5}.cta.ok{background:#14532D;color:#BBF7D0;box-shadow:none}.cta.dim{background:var(--s2);color:var(--mute);box-shadow:none}
 .jsum{display:flex;gap:18px;align-items:center;padding:4px 18px 18px}
 .wi{width:86px;height:86px;border-radius:20px;background:var(--gold);display:grid;place-items:center;flex:none}.wi svg{width:46px;fill:#7A4B00}
-.jl p{margin:6px 0;font-size:15px}.jl b{color:var(--gold)}
+.jx p{margin:6px 0;font-size:15px}.jx b{color:var(--gold)}.cta.inl{position:static;transform:none;display:block;margin:14px auto 18px;z-index:auto}
 .selh{background:linear-gradient(90deg,#1FB6D3,#0E8CB0);text-align:center;padding:16px;font-size:20px;font-weight:700}
 .thead,.trow{display:flex;align-items:center;gap:10px;padding:13px 20px;border-bottom:1px solid #1E3358}
 .thead{font-size:20px;font-weight:700}.tn{flex:1;font-size:17px}.thead .tn{font-size:20px}
@@ -687,7 +687,7 @@ V.match=async({id})=>{
   const res=rows.length?`<h2 class="sec">Result</h2><div class="pass"><table class="rt"><tr><th>Rank</th><th>Player</th><th>Kills</th><th>Prize</th></tr>${rows.slice(0,50).map(x=>`<tr class="${x.rank&&x.rank<=3?'podium':''} ${x.username===me?'me':''}"><td>${x.rank?'#'+x.rank:'-'}</td><td>${esc(x.ign||mask(x.username))}${x.username===me?' <span class="tag">You</span>':''}</td><td>${x.kills}</td><td>${rs(x.prize)}</td></tr>`).join('')}</table></div>`:'';
   const ref=m.status=='cancelled'?'<div class="refund" style="margin:0 16px 14px">Match cancelled. The entry fee was refunded to every player.</div>':'';
   const canJoin=m.status=='upcoming'&&!full&&(my.length?(sz>1&&my.length<sz):true);
-  const cta=canJoin?`<button class="cta" id="jn">${my.length?'Add teammates':'Join Match'}</button>`:m.status=='upcoming'&&m.joined?`<div class="cta ok">You’re registered</div>`:m.status=='upcoming'&&full?'<div class="cta dim">Match full</div>':m.streamUrl&&m.status=='ongoing'?'<button class="cta" id="wm">Watch match</button>':'';
+  const cta=canJoin?`<button class="cta" data-a="join">${my.length?'Add teammates':'Join Match'}</button>`:m.status=='upcoming'&&m.joined?`<div class="cta ok">You’re registered</div>`:m.status=='upcoming'&&full?'<div class="cta dim">Match full</div>':m.streamUrl&&m.status=='ongoing'?'<button class="cta" data-a="watch">Watch match</button>':'';
   mount(sub('Contest Details '+sid(m))+`
   <div class="cban" ${m.image?`style="background-image:url('${esc(m.image)}')"`:''}>${m.image?'':`<span>${esc(m.type)}</span>`}</div>
   ${m.status=='upcoming'?`<div class="tmr tl" data-end="${m.time}">Time Left: ${tleft(m.time)}</div>`:`<div class="tmr">${m.status=='ongoing'?'Match is live now':m.status=='cancelled'?'Cancelled':'Result published'}</div>`}
@@ -697,14 +697,14 @@ V.match=async({id})=>{
   <h2 class="sec">Prize Details</h2><div class="pass"><div class="ln"><span>Prize pool</span><b>${rs(m.prize)}</b></div>${prizes}</div>
   ${room?`<div style="padding:12px 16px 0">${room}</div>`:''}${res}
   <h2 class="sec">About this Match</h2><div class="rulebox"><h3>Rules and Regulations</h3><p class="pre" style="color:var(--ink)">${esc(S.set.rules||'Rules will be added soon.')}</p></div>
-  <div class="fp" style="margin:0 16px 14px"><b>Fair play</b><ul><li>Room ID and password appear in the app before the match starts.</li><li>If a match is cancelled or doesn’t fill, your entry fee returns to your wallet.</li><li>Every result is published with rank, kills and prize for each player.</li></ul></div><button class="vj" id="vj">VIEW ALL JOININGS</button>${cta}`,{nonav:true,cta:!!cta});
+  <div class="fp" style="margin:0 16px 14px"><b>Fair play</b><ul><li>Room ID and password appear in the app before the match starts.</li><li>If a match is cancelled or doesn’t fill, your entry fee returns to your wallet.</li><li>Every result is published with rank, kills and prize for each player.</li></ul></div><button class="vj" id="vj">VIEW ALL JOININGS</button>${cta.startsWith('<button')?cta.replace('class="cta"','class="cta inl"'):''}${cta}`,{nonav:true,cta:!!cta});
   $('#vj').onclick=()=>nav('joinings',{id});
-  const j=$('#jn');if(j)j.onclick=()=>nav('join',{id});const w=$('#wm');if(w)w.onclick=()=>openUrl(m.streamUrl);
+  A.querySelectorAll('[data-a=join]').forEach(b=>b.onclick=()=>nav('join',{id}));A.querySelectorAll('[data-a=watch]').forEach(b=>b.onclick=()=>openUrl(m.streamUrl));
   if(m.status=='upcoming')S.sl=setInterval(()=>{const e=$('.tl');if(!e)return clearInterval(S.sl);const d=e.dataset.end-Date.now();e.textContent=d<=0?'Match is starting':'Time Left: '+tleft(+e.dataset.end)},1000)};
 
 V.joinings=async({id,mine=''})=>{
   const d=await api('/match/'+encodeURIComponent(id)+'/joinings'),me=!!mine,rows=d.rows.filter(r=>!me||r.mine);
-  mount(sub('All Joinings')+`<div class="jl"><div class="jh"><span>Team No.</span><span>Pos.</span><span>In Game Name</span><span>In Game Id</span></div>${rows.length?rows.map(r=>`<div class="jr"><span>${r.team}</span><span>${esc(r.pos)}</span><span>${esc(r.ign)}${r.mine?' <em class="tag">You</em>':''}</span><span>${esc(r.gid)}</span></div>`).join(''):`<div class="empty">${me?'You have no entries in this match.':'No players have joined yet.'}</div>`}</div><div style="height:90px"></div>
+  mount(sub('All Joinings')+`<div class="jl"><div class="jh"><span>Team No.</span><span>Pos.</span><span>In Game Name</span><span>In Game Id</span></div>${rows.length?rows.map(r=>`<div class="jr"><span>${r.team}</span><span>${esc(r.pos)}</span><span>${esc(r.ign)}${r.mine?' <em class="tag">You</em>':''}</span><span>${esc(r.gid||'-')}</span></div>`).join(''):`<div class="empty">${me?'You have no entries in this match.':'No players have joined yet.'}</div>`}</div><div style="height:90px"></div>
   <div class="jbar"><button class="jb1" id="jme">${me?'ALL ENTRIES':'MY ENTRIES'}</button><button class="jb2" id="jsd">SHOW DETAILS</button></div>`,{nonav:true});
   $('#jme').onclick=()=>nav('joinings',{id,mine:me?'':'1'},1);$('#jsd').onclick=()=>nav('match',{id})};
 
@@ -713,13 +713,13 @@ function pdModal(cur,done){
   const ov=document.createElement('div');ov.className='sheet';
   ov.innerHTML=`<div class="panel" role="dialog" aria-modal="true"><h2>Player Game Details</h2>
   <label for="pn">In-game name</label><input id="pn" maxlength="30" value="${esc(cur.ign||'')}">
-  <label for="pi">In-game ID (UID)</label><input id="pi" inputmode="numeric" maxlength="15" value="${esc(cur.gid||'')}">
+  <label for="pi">In-game ID (UID) - optional</label><input id="pi" inputmode="numeric" maxlength="15" value="${esc(cur.gid||'')}">
   <p class="why">Make sure you enter the correct in-game name and ID.</p><div class="err" id="pe" role="alert"></div>
   <div class="two"><button class="rbtn" id="pc">Cancel</button><button class="btn" id="ps" style="margin:0">Save</button></div></div>`;
   document.body.appendChild(ov);const close=()=>ov.remove();ov.onclick=e=>{if(e.target==ov)close()};$('#pc').onclick=close;
   $('#ps').onclick=()=>{const n=$('#pn').value.trim(),g=$('#pi').value.replace(/\D/g,'');
     if(!n){$('#pe').textContent='Enter your in-game name.';return}
-    if(g.length<6){$('#pe').textContent='Enter your in-game ID (numbers only).';return}
+    if(g&&g.length<6){$('#pe').textContent='In-game ID must be at least 6 digits, or leave it empty.';return}
     try{localStorage.setItem('ign',n);localStorage.setItem('gid',g)}catch{}
     close();done({ign:n,gid:g})}}
 V.join=async({id})=>{
@@ -730,7 +730,7 @@ V.join=async({id})=>{
   const saved=(()=>{try{return{ign:localStorage.getItem('ign')||S.user.ign||'',gid:localStorage.getItem('gid')||''}}catch{return{ign:S.user.ign||'',gid:''}}})();
   const taken=(s,p)=>seats.some(x=>x.slot==s&&x.pos==p);
   const isMine=(s,p)=>my.some(x=>x.slot==s&&x.pos==p);
-  const info=()=>`<div class="jsum"><div class="wi">${ic(P.wal)}</div><div class="jl"><p>Your Current Balance : <b>${rs(w.total)}</b></p><p>Entry Fee Per Person : <b>${fee?rs(fee):'Free'}</b></p><p>Total Payable Amount : <b id="tp">${rs(fee*J.sel.length)}</b></p></div></div>`;
+  const info=()=>`<div class="jsum"><div class="wi">${ic(P.wal)}</div><div class="jx"><p>Your Current Balance : <b>${rs(w.total)}</b></p><p>Entry Fee Per Person : <b>${fee?rs(fee):'Free'}</b></p><p>Total Payable Amount : <b id="tp">${rs(fee*J.sel.length)}</b></p></div></div>`;
   const step1=()=>{
     mount(sub('Joining Match')+info()+`<div class="selh">Select Match Position</div>
     <div class="thead"><span class="tn">Team</span><span class="pos">${Array.from({length:sz},(_,p)=>`<span class="ph">${sz==1?'':L[p]}</span>`).join('')}</span></div>
@@ -739,14 +739,14 @@ V.join=async({id})=>{
     const nx=$('#nx'),mark=()=>{A.querySelectorAll('.cb:not(.tk):not(.me)').forEach(b=>b.classList.toggle('sel',J.sel.some(x=>x.slot==b.dataset.t&&x.pos==b.dataset.p)));$('#tp').textContent=rs(fee*J.sel.length);nx.disabled=!J.sel.length};
     A.querySelectorAll('.cb').forEach(b=>b.onclick=()=>{const s=+b.dataset.t,p=+b.dataset.p,i=J.sel.findIndex(x=>x.slot==s&&x.pos==p);
       if(i>=0)J.sel.splice(i,1);else{if(sz==1||(J.sel.length&&J.sel[0].slot!=s))J.sel=[];if(my.length+J.sel.length>=sz){toast('Your team is already full.');return}J.sel.push({slot:s,pos:p,ign:'',gid:''});const rc=b.getBoundingClientRect();FX.burst(rc.left+rc.width/2,rc.top+rc.height/2,{count:16,speed:4.2,colors:['#86E01E','#22D3EE','#FBBF24']})}mark()});
-    nx.onclick=()=>{if(J.sel[0]&&!J.sel[0].ign&&saved.ign&&saved.gid){J.sel[0].ign=saved.ign;J.sel[0].gid=saved.gid}J.step=2;step2()};mark()};
+    nx.onclick=()=>{if(J.sel[0]&&!J.sel[0].ign&&saved.ign){J.sel[0].ign=saved.ign;J.sel[0].gid=saved.gid}J.step=2;step2()};mark()};
   const step2=()=>{
     const need=fee*J.sel.length,short=fee&&need>w.total;
     mount(sub('Joining Match')+info()+`<div class="wc" style="margin-top:6px"><h3 style="text-align:center">Selected Position</h3>
     <table class="rt dk"><tr><th>Team</th><th>Position</th><th>InGameName</th></tr>${J.sel.map((x,i)=>`<tr><td>${sz==1?'Slot':'Team'} ${x.slot}</td><td>${sz==1?1:L[x.pos]}</td><td><button class="addi ${x.ign?'done':''}" data-i="${i}">${x.ign?esc(x.ign):'Add info'}</button></td></tr>`).join('')}</table></div>
     ${short?`<div class="refund" style="margin:0 16px 12px">Add ${rs(need-w.total)} more to join. <button class="tag" id="ac" style="margin-left:6px">Add cash</button></div>`:''}
     <div class="err" id="er" role="alert" style="padding:0 16px"></div>
-    <div class="two" style="padding:0 16px"><button class="rbtn" id="cn">Cancel</button><button class="btn" id="jb" style="margin:0" ${J.sel.every(x=>x.ign&&x.gid)&&!short?'':'disabled'}>Join</button></div>
+    <div class="two" style="padding:0 16px"><button class="rbtn" id="cn">Cancel</button><button class="btn" id="jb" style="margin:0" ${J.sel.every(x=>x.ign)&&!short?'':'disabled'}>Join</button></div>
     <div class="note">Note - Please enter your in-game username/name exactly as it appears in the game.</div>`,{nonav:true});
     A.querySelectorAll('.addi').forEach(b=>b.onclick=()=>pdModal(J.sel[+b.dataset.i],d=>{Object.assign(J.sel[+b.dataset.i],d);step2()}));
     $('#cn').onclick=()=>{J.step=1;step1()};const ac=$('#ac');if(ac)ac.onclick=()=>nav('addcash');
