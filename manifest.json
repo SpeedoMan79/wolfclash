@@ -3,12 +3,12 @@
   "name": "WolfClash",
   "short_name": "WolfClash",
   "description": "WolfClash - play matches, win cash",
-  "start_url": "/",
+  "start_url": "/app",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#090B14",
-  "theme_color": "#2B1D80",
+  "background_color": "#0A1226",
+  "theme_color": "#0A1226",
   "icons": [
     {
       "src": "/icon-192.png",

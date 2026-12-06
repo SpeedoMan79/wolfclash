@@ -180,19 +180,22 @@ function queueWebPush(to, title, body, image) {
 
 const fT = t => new Date(t).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
 // ====== TELEGRAM ALERTS (set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID on Render) ======
-const TG_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '', TG_CHAT = process.env.TELEGRAM_CHAT_ID || '';
+const TG_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '', TG_CHATS = String(process.env.TELEGRAM_CHAT_ID || '').split(',').map(x => x.trim()).filter(Boolean), TG_CHAT = TG_CHATS.join(','); // several chats/groups: TELEGRAM_CHAT_ID=111,222,-100333
 if (!TG_TOKEN || !TG_CHAT) console.warn('!!! TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set: Telegram alerts are DISABLED !!!');
 async function tgSend(text) {
-  if (!TG_TOKEN || !TG_CHAT) return { ok: false, error: 'Telegram is not configured (set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID)' };
-  try {
-    const r = await fetch(`https://api.telegram.org/bot${TG_TOKEN}/sendMessage`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(8000),
-      body: JSON.stringify({ chat_id: TG_CHAT, text: String(text).slice(0, 3500), disable_web_page_preview: true })
-    });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok || !j.ok) { console.warn('Telegram failed:', j.description || r.status); return { ok: false, error: j.description || 'HTTP ' + r.status }; }
-    return { ok: true };
-  } catch (e) { console.warn('Telegram failed:', e.message); return { ok: false, error: e.message }; }
+  if (!TG_TOKEN || !TG_CHATS.length) return { ok: false, error: 'Telegram is not configured (set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID)' };
+  const errs = [];
+  await Promise.all(TG_CHATS.map(async chat => {
+    try {
+      const r = await fetch(`https://api.telegram.org/bot${TG_TOKEN}/sendMessage`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(8000),
+        body: JSON.stringify({ chat_id: chat, text: String(text).slice(0, 3500), disable_web_page_preview: true })
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) { console.warn('Telegram failed for', chat, ':', j.description || r.status); errs.push(chat + ': ' + (j.description || 'HTTP ' + r.status)); }
+    } catch (e) { console.warn('Telegram failed for', chat, ':', e.message); errs.push(chat + ': ' + e.message); }
+  }));
+  return errs.length ? { ok: false, error: errs.join(' | ') } : { ok: true };
 }
 const tg = text => { tgSend(text); }; // fire and forget, never blocks or breaks a request
 // Admin alert: saved in the panel list (db.adminAlerts) and sent to Telegram
@@ -313,8 +316,8 @@ app.post('/api/google/redirect', (req, res) => lock(async () => {
     const g = await verifyGoogle(String(b.credential || ''));
     const code = crypto.randomBytes(16).toString('hex');
     gCodes.set(code, { g, at: Date.now() }); if (gCodes.size > 500) for (const [k, v] of gCodes) if (Date.now() - v.at > 60e3) gCodes.delete(k);
-    res.redirect('/#/gc/' + code);
-  } catch (e) { console.error('google redirect:', e.message); res.redirect('/#/gerr'); }
+    res.redirect('/app#/gc/' + code);
+  } catch (e) { console.error('google redirect:', e.message); res.redirect('/app#/gerr'); }
 }));
 app.post('/api/google/exchange', wrap(async (req, res) => {
   if (!googleOn()) fail('Google sign-in is not enabled', 403);
@@ -567,7 +570,7 @@ app.post('/api/deposit', wrap(async (req, res) => {
   await save();
   const payload = { order_id: orderId, amount: String(amount), remark: u.id };
   if (SITE) {
-    payload.success_url = payload.failed_url = payload.timeout_url = SITE + '/';
+    payload.success_url = payload.failed_url = payload.timeout_url = SITE + '/app'; // back into the app after paying
     if (ZAPUPI_WEBHOOK_TOKEN) payload.webhook_url = `${SITE}/api/webhook?t=${encodeURIComponent(ZAPUPI_WEBHOOK_TOKEN)}`;
   }
   let j;
@@ -1006,8 +1009,9 @@ const maskN = n => String(n || 'Player'); // full username shown (same as the le
 app.get('/api/trust', wrap(async (req, res) => {
   const pr = db.txns.filter(t => t.type === 'prize');
   res.json({ players: Object.keys(db.users).length, matches: db.matches.filter(m => m.status === 'resulted').length, paid: Math.round(pr.reduce((a, t) => a + t.amt, 0)),
-    recent: pr.slice().sort((a, b) => b.at - a.at).slice(0, 8).map(t => ({ name: maskN(db.users[t.uid] && db.users[t.uid].username), amt: t.amt, title: String(t.note || '').replace(/^Winning: /, ''), at: t.at })),
-    withdrawals: db.withdrawals.filter(w => w.status === 'approved').sort((a, b) => b.at - a.at).slice(0, 8).map(w => ({ name: maskN(w.username || (db.users[w.uid] && db.users[w.uid].username)), amt: w.payout ?? w.amount, at: w.at })) });
+    upcoming: db.matches.filter(m => m.status === 'upcoming').length, withdrawn: Math.round(db.withdrawals.filter(w => w.status === 'approved').reduce((a, w) => a + (+(w.payout ?? w.amount) || 0), 0)),
+    recent: pr.slice().sort((a, b) => b.at - a.at).slice(0, 10).map(t => ({ name: maskN(db.users[t.uid] && db.users[t.uid].username), amt: t.amt, title: String(t.note || '').replace(/^Winning: /, ''), at: t.at })),
+    withdrawals: db.withdrawals.filter(w => w.status === 'approved').sort((a, b) => b.at - a.at).slice(0, 10).map(w => ({ name: maskN(w.username || (db.users[w.uid] && db.users[w.uid].username)), amt: w.payout ?? w.amount, at: w.at })) });
 }));
 app.get('/api/results', wrap(async (req, res) => {
   const winners = rows => { const all = rows.slice().sort((x, y) => (x.rank || 99) - (y.rank || 99)), w = all.filter(r => num(r.prize) > 0); return (w.length ? w : all.slice(0, 3)).slice(0, 20); };
@@ -1211,7 +1215,21 @@ const htmlPage = file => { // pre-compressed page with ETag (revalidated on ever
   };
 };
 app.get('/admin', htmlPage('admin.html'));
-app.get('/', htmlPage('index.html'));
+// Home page: landing.html if it exists next to server.js (falls back to the app itself), the real app lives at /app
+const HAS_LANDING = fsRaw.existsSync(path.join(__dirname, 'landing.html'));
+app.get('/', htmlPage(HAS_LANDING ? 'landing.html' : 'index.html'));
+app.get('/app', htmlPage('index.html'));
+if (HAS_LANDING) app.get('/landing', htmlPage('landing.html'));
+// Download button: APK_URL env (https link) -> redirect, else WolfClash.apk next to server.js -> download, else open the web app
+app.get('/download', (req, res) => {
+  const u = process.env.APK_URL || '';
+  if (/^https:\/\//.test(u)) return res.redirect(u);
+  const f = path.join(__dirname, 'WolfClash.apk');
+  if (fsRaw.existsSync(f)) { res.set({ 'Content-Type': 'application/vnd.android.package-archive', 'Content-Disposition': 'attachment; filename="WolfClash.apk"', 'Cache-Control': 'no-cache' }); return res.sendFile(f); }
+  res.redirect('/app');
+});
+// Phone screenshot on the landing page: drop app-shot.jpg next to server.js to change it
+app.get('/app-shot.jpg', (req, res) => { const f = path.join(__dirname, 'app-shot.jpg'); if (!fsRaw.existsSync(f)) return res.status(404).end(); res.set('Cache-Control', 'public,max-age=300'); res.sendFile(f); });
 app.get('/favicon.ico', (q, r) => r.status(204).end());
 app.get('/health', (q, r) => r.send('ok'));
 

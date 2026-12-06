@@ -1,5 +1,5 @@
 // Service worker: shows push notifications even when the app/browser is closed
-const CACHE = 'wc-shell-v3';
+const CACHE = 'wc-shell-v4';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(
   caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())
@@ -12,8 +12,8 @@ self.addEventListener('fetch', e => {
   if (r.mode === 'navigate' && u.origin === location.origin) {
     e.respondWith(
       Promise.race([fetch(r), new Promise((_, no) => setTimeout(no, 5000))])
-        .then(res => { if (res.ok) { const c = res.clone(); caches.open(CACHE).then(x => x.put('/', c)); } return res; })
-        .catch(() => caches.match('/').then(h => h || fetch(r)))
+        .then(res => { if (res.ok) { const c = res.clone(); caches.open(CACHE).then(x => x.put(u.pathname === '/' ? '/' : '/app', c)); } return res; })
+        .catch(() => caches.match(u.pathname === '/' ? '/' : '/app').then(h => h || fetch(r)))
     );
     return;
   }
@@ -29,14 +29,14 @@ self.addEventListener('fetch', e => {
 self.addEventListener('push', e => {
   let d = {};
   try { d = e.data.json(); } catch { d = { title: 'Notification', body: e.data ? e.data.text() : '' }; }
-  const opts = { body: d.body || '', data: { url: d.url || '/' }, tag: d.tag || undefined, icon: d.icon || '/icon-192.png', badge: d.icon || '/icon-192.png', vibrate: [120, 60, 120] };
+  const opts = { body: d.body || '', data: { url: d.url || '/app' }, tag: d.tag || undefined, icon: d.icon || '/icon-192.png', badge: d.icon || '/icon-192.png', vibrate: [120, 60, 120] };
   if (opts.tag) opts.renotify = true;
   if (d.image) opts.image = d.image;
   e.waitUntil(self.registration.showNotification(d.title || 'Notification', opts));
 });
 self.addEventListener('notificationclick', e => {
   e.notification.close();
-  const url = (e.notification.data && e.notification.data.url) || '/';
+  const url = (e.notification.data && e.notification.data.url) || '/app';
   e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
     for (const c of list) if ('focus' in c) return c.focus();
     return self.clients.openWindow(url);
