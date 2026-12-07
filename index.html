@@ -454,7 +454,7 @@ body::before{display:none}
 .mc,.wc,.hc,.tmr,.ib,.rulebox{background:var(--s1);border:1px solid var(--line);border-radius:14px;box-shadow:0 2px 8px rgba(0,0,0,.28)}
 .sec{font-weight:700;letter-spacing:0}
 button:not(.tabs button):active{filter:brightness(1.12)}
-</style></head><body>
+.bt{display:inline-block;margin-left:6px;padding:3px 6px;border-radius:6px;background:#7C3AED;color:#fff;font-weight:800;font-size:10px;line-height:1;letter-spacing:.06em;vertical-align:middle}.botnote{margin:0 16px 14px;padding:10px 12px;border-radius:12px;background:rgba(124,58,237,.16);border:1px solid rgba(124,58,237,.55);font-size:13px;line-height:1.5}.rnb{padding:6px 12px;border-radius:10px;background:rgba(34,211,238,.14);border:1px solid rgba(34,211,238,.5);color:#22D3EE;font-weight:700;font-size:12px;white-space:nowrap}.cta.stk{position:sticky;display:block;left:auto;transform:none;bottom:calc(14px + env(safe-area-inset-bottom));width:calc(100% - 32px);max-width:488px;margin:14px auto;z-index:6}</style></head><body>
 <div id="app"></div>
 <script>
 const $=s=>document.querySelector(s),A=$('#app');
@@ -528,7 +528,7 @@ async function draw(){document.querySelectorAll('.sheet').forEach(x=>x.remove())
   if(c&&TABV.includes(S.view.n)){A.innerHTML=c;if(A.firstElementChild)A.firstElementChild.classList.add('nf');setNav();S.shown=true}
   else if(!A.innerHTML.trim()||!A.querySelector('.pg')){A.innerHTML=skHtml(S.view.n)}
   try{await V[S.view.n](S.view.a||{})}catch(e){toast(e.message)}finally{if(my==S.dr)document.documentElement.classList.remove('ld')}}
-function route(){S.view=fromHash();S.tab=TAB[S.view.n]||'home';draw()}
+function route(){S.view=fromHash();S.tab=TAB[S.view.n]||'home';try{FX.sweep()}catch{}draw()}
 function nav(n,a,rep){S.inapp=true;const h=toHash(n,a);
   if((location.hash||'#/')==h){route();return}
   if(rep)location.replace(h);else location.hash=h}
@@ -581,7 +581,7 @@ function profileView(r){
     if(!$('#ag').checked){er.textContent='Confirm that you are 18 or older and accept the terms.';return}
     $('#go').disabled=true;
     try{const x=await api('/google/complete',{pending:r.pending,username:$('#u').value,phone:$('#ph').value,ref:$('#rf').value});FX.shower({count:4,colors:['#1B5FFF','#22D3EE','#86E01E','#FBBF24']});setTk(x.token);await boot()}catch(e){er.textContent=e.message;$('#go').disabled=false}}}
-function authView(){
+function authView(){try{FX.sweep()}catch{}
   hideNav();
   const su=S.mode=='signup',pl=(id,ph,t='text',ac='off',x='')=>`<input class="pill" id="${id}" type="${t}" placeholder="${ph}" autocomplete="${ac}" ${x}>`;
   A.innerHTML=`<div class="auth lt"><h1 class="wl">Welcome to,<br>${su?'Sign Up':'Login'}</h1>
@@ -724,6 +724,11 @@ V.mine=async({st='upcoming'})=>{
 
 /* ---------- match details page ---------- */
 const tleft=t=>{const d=Math.max(0,t-Date.now());return `${Math.floor(d/864e5)}d ${Math.floor(d%864e5/36e5)}h ${Math.floor(d%36e5/6e4)}m ${Math.floor(d%6e4/1e3)}s`};
+function renameDlg(m,slot,pos){
+  const s=(m.mySeats||[]).find(x=>x.slot==slot&&x.pos==pos)||{},ov=document.createElement('div');ov.className='sheet';
+  ov.innerHTML=`<div class="panel" role="dialog" aria-modal="true"><button class="x" aria-label="Close">×</button><h2>Change in-game name</h2><p class="why">${s.left} change(s) left for this seat. Names lock 3 minutes before the match starts.</p><input id="rnm" maxlength="30" value="${esc(s.ign||'')}" style="width:100%;margin:12px 0"><button class="btn" id="rns" style="width:100%">Save name</button></div>`;
+  document.body.appendChild(ov);ov.onclick=e=>{if(e.target==ov)ov.remove()};ov.querySelector('.x').onclick=()=>ov.remove();
+  $('#rns').onclick=async()=>{const v=$('#rnm').value.trim();if(!v)return toast('Enter a name');$('#rns').disabled=true;try{await api('/rename',{matchId:m.id,slot,pos,ign:v});ov.remove();toast('Name updated');nav('match',{id:m.id},1)}catch(e){$('#rns').disabled=false;toast(e.message)}}}
 V.match=async({id})=>{
   const m=await api('/match/'+encodeURIComponent(id));
   if(!S.user)S.user=await api('/stats');
@@ -734,6 +739,8 @@ V.match=async({id})=>{
   const rows=m.status=='resulted'&&Array.isArray(m.result)?(a=>{const w=a.filter(x=>+x.prize>0);return w.length?w:a.slice(0,3)})([...m.result].sort((a,b)=>(a.rank||99)-(b.rank||99))):[];
   const res=rows.length?`<h2 class="sec">Result</h2><div class="pass"><table class="rt"><tr><th>Rank</th><th>Player</th><th>Kills</th><th>Prize</th></tr>${rows.slice(0,50).map(x=>`<tr class="${x.rank&&x.rank<=3?'podium':''} ${x.username===me?'me':''}"><td>${x.rank?'#'+x.rank:'-'}</td><td>${esc(x.ign||mask(x.username))}${x.username===me?' <span class="tag">You</span>':''}</td><td>${x.kills}</td><td>${rs(x.prize)}</td></tr>`).join('')}</table></div>`:'';
   const ref=m.status=='cancelled'?'<div class="refund" style="margin:0 16px 14px">Match cancelled. The entry fee was refunded to every player.</div>':'';
+  const myS=m.mySeats||[],canRn=m.status=='upcoming'&&!m.bot&&Date.now()<m.renameClose;
+  const rn=m.status=='upcoming'&&!m.bot&&myS.length?`<h2 class="sec">Your in-game name</h2><div class="pass">${myS.map(s=>`<div class="ln"><span>${sz>1?'Team '+s.slot+' · '+'ABCD'[s.pos]+' · ':''}${esc(s.ign||'')}</span>${canRn&&s.left>0?`<button class="rnb" data-s="${s.slot}" data-p="${s.pos}">Rename (${s.left} left)</button>`:`<small>${canRn?'No renames left':'Locked'}</small>`}</div>`).join('')}<p class="why">You can change your in-game name up to ${m.renameMax} times per seat, until 3 minutes before the match starts.</p></div>`:'';
   const canJoin=m.status=='upcoming'&&!full&&(my.length?(sz>1&&my.length<sz):true);
   const cta=canJoin?`<button class="cta" data-a="join">${my.length?'Add teammates':'Join Match'}</button>`:m.status=='upcoming'&&m.joined?`<div class="cta ok">You’re registered</div>`:m.status=='upcoming'&&full?'<div class="cta dim">Match full</div>':m.streamUrl&&m.status=='ongoing'?'<button class="cta" data-a="watch">Watch match</button>':'';
   mount(sub('Contest Details '+sid(m))+`
@@ -743,11 +750,11 @@ V.match=async({id})=>{
   <div class="ibs">${ib('Team',m.type)}${ib('Mode',m.type)}${ib('Map',m.map||'To be announced')}${ib('Match Type',fee?'Paid':'Free')}${ib('Entry Fee',fee?rs(fee):'Free')}${ib('Per kill',+m.perKill?rs(m.perKill):'-')}</div>
   <div class="ib wide">Match Schedule: <b>${dayOf(m.time)} at ${new Date(m.time).toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit'})}</b></div>
   <h2 class="sec">Prize Details</h2><div class="pass"><div class="ln"><span>Prize pool</span><b>${rs(m.prize)}</b></div>${prizes}</div>
-  ${room?`<div style="padding:12px 16px 0">${room}</div>`:''}${res}
+  ${room?`<div style="padding:12px 16px 0">${room}</div>`:''}${rn}${res}
   <h2 class="sec">About this Match</h2><div class="rulebox"><h3>Rules and Regulations</h3><p class="pre" style="color:var(--ink)">${esc(S.set.rules||'Rules will be added soon.')}</p></div>
-  <div class="fp" style="margin:0 16px 14px"><b>Fair play</b><ul><li>Room ID and password appear in the app before the match starts.</li><li>If a match is cancelled or doesn’t fill, your entry fee returns to your wallet.</li><li>Every result is published with rank, kills and prize for each player.</li></ul></div><button class="vj" id="vj">VIEW ALL JOININGS</button>${cta.startsWith('<button')?cta.replace('class="cta"','class="cta inl"'):''}${cta}`,{nonav:true,cta:!!cta});
+  <div class="fp" style="margin:0 16px 14px"><b>Fair play</b><ul><li>Room ID and password appear in the app before the match starts.</li><li>If a match is cancelled or doesn’t fill, your entry fee returns to your wallet.</li><li>Every result is published with rank, kills and prize for each player.</li></ul></div><button class="vj" id="vj">VIEW ALL JOININGS</button>${cta?cta.replace('class="cta','class="cta stk'):''}`,{nonav:true,cta:false});
   $('#vj').onclick=()=>nav('joinings',{id});
-  A.querySelectorAll('[data-a=join]').forEach(b=>b.onclick=()=>nav('join',{id}));A.querySelectorAll('[data-a=watch]').forEach(b=>b.onclick=()=>openUrl(m.streamUrl));
+  A.querySelectorAll('[data-a=join]').forEach(b=>b.onclick=()=>nav('join',{id}));A.querySelectorAll('.rnb').forEach(b=>b.onclick=()=>renameDlg(m,+b.dataset.s,+b.dataset.p));A.querySelectorAll('[data-a=watch]').forEach(b=>b.onclick=()=>openUrl(m.streamUrl));
   if(m.status=='upcoming')S.sl=setInterval(()=>{const e=$('.tl');if(!e)return clearInterval(S.sl);const d=e.dataset.end-Date.now();e.textContent=d<=0?'Match is starting':'Time Left: '+tleft(+e.dataset.end)},1000)};
 
 V.joinings=async({id,mine=''})=>{
@@ -949,7 +956,7 @@ async function _cp(){
 const FX=(()=>{
   const RM=()=>matchMedia('(prefers-reduced-motion:reduce)').matches;
   const add=(c,ms)=>{const e=document.createElement('i');e.className=c;document.body.appendChild(e);setTimeout(()=>e.remove(),ms)};
-  return {burst(){},ring(){},shower(){if(RM())return;add('fx-glow',950);add('fx-sweep',950);try{navigator.vibrate&&navigator.vibrate([16,36,16])}catch{}}};
+  return {burst(){},ring(){},sweep(){if(RM())return;document.querySelectorAll('.fx-sweep').forEach(e=>e.remove());add('fx-sweep',950)},shower(){if(RM())return;add('fx-glow',950);add('fx-sweep',950);try{navigator.vibrate&&navigator.vibrate([16,36,16])}catch{}}};
 })();
 
 /* ---------- start ---------- */

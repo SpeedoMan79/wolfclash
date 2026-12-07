@@ -54,7 +54,7 @@ const DEFAULT = () => ({
     { id: 'g3', name: 'LONE WOLF 2v2', image: '' }
   ],
   matches: [], joins: [], deposits: [], withdrawals: [], txns: [], notices: [], promos: [], tickets: [], logs: [], schedules: [], autoNotifs: [],
-  adminPush: [], adminAlerts: [],
+  adminPush: [], adminAlerts: [], bots: [], botWins: [],
   settings: {
     appName: 'WolfClash', logo: '', announcement: 'Welcome! Play fair.',
     signupBonus: 0, referrerBonus: 0, referralMinEntry: 0,
@@ -112,7 +112,8 @@ function migrate() { // assign slots to old joins
     js.filter(j => !j.slot).forEach(j => { for (let s = 1; s <= m.slots && !j.slot; s++) for (let p = 0; p < sz && !j.slot; p++) if (!used.has(s + '-' + p)) { j.slot = s; j.pos = p; used.add(s + '-' + p); } if (!j.slot) { j.slot = m.slots + 1; j.pos = 0; } });
   });
 }
-const notify = (to, title, body, image) => { db.notices.unshift({ id: uid(), title, body, image: image || '', to, at: Date.now() }); db.notices = db.notices.slice(0, 500); return queuePush(to, title, body, image); };
+const isBotUid = id => String(id).startsWith('bot:');
+const notify = (to, title, body, image) => { if (Array.isArray(to)) { to = to.filter(x => !isBotUid(x)); if (!to.length) return 0; } db.notices.unshift({ id: uid(), title, body, image: image || '', to, at: Date.now() }); db.notices = db.notices.slice(0, 500); return queuePush(to, title, body, image); };
 
 // ====== WEB PUSH (phone / browser notifications) ======
 // VAPID keys are generated once and kept in Redis ("vapid"), so no extra env setup is needed.
@@ -282,7 +283,7 @@ app.post('/api/signup', wrap(async (req, res) => {
   if (!/^[6-9]\d{9}$/.test(phone)) fail('Enter a valid 10-digit mobile number');
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) fail('Enter a valid email address');
   if (password.length < 6) fail('Password min 6 chars');
-  if (Object.values(db.users).some(u => u.username === username)) fail('Username already taken');
+  if (Object.values(db.users).some(u => u.username === username) || db.bots.some(b => b.username.toLowerCase() === username)) fail('Username already taken');
   if (Object.values(db.users).some(u => u.phone === phone)) fail('This mobile number is already registered');
   if (Object.values(db.users).some(u => u.email === email)) fail('This email is already registered');
   const u = { id: uid(), username, firstName, lastName, phone, email, hash: bcrypt.hashSync(password, 10), dep: 0, win: 0, bonus: 0, matches: 0, kills: 0, earning: 0, createdAt: Date.now(), referredBy: null, refPaid: false };
@@ -343,7 +344,7 @@ app.post('/api/google/complete', wrap(async (req, res) => {
   if (!/^[a-z0-9_]{3,20}$/.test(username)) fail('Username 3-20 chars (a-z, 0-9, _)');
   if (!/^[6-9]\d{9}$/.test(phone)) fail('Enter a valid 10-digit mobile number');
   const users = Object.values(db.users);
-  if (users.some(x => x.username === username)) fail('Username already taken');
+  if (users.some(x => x.username === username) || db.bots.some(b => b.username.toLowerCase() === username)) fail('Username already taken');
   if (users.some(x => x.phone === phone)) fail('This mobile number is already registered');
   if (users.some(x => x.email === g.email || x.googleId === g.sub)) fail('This Google account is already registered. Go back and sign in again.');
   const u = { id: uid(), username, firstName: (g.given || g.name || username).slice(0, 30), lastName: (g.family || '').slice(0, 30), phone, email: g.email, googleId: g.sub, hash: bcrypt.hashSync(crypto.randomBytes(24).toString('hex'), 10), dep: 0, win: 0, bonus: 0, matches: 0, kills: 0, earning: 0, createdAt: Date.now(), referredBy: null, refPaid: false };
@@ -384,7 +385,7 @@ const roomOpen = m => m.status === 'ongoing' || !m.roomShowMins || Date.now() >=
 const matchView = (m, u) => {
   const joined = db.joins.filter(j => j.matchId === m.id), sz = sizeOf(m);
   const mySeats = u ? joined.filter(j => j.uid === u.id) : [], mine = mySeats[0];
-  return { mySeats: mySeats.map(j => ({ slot: j.slot, pos: j.pos })), id: m.id, gameId: m.gameId, title: m.title, image: m.image, time: m.time, prize: m.prize, perKill: m.perKill, fee: m.fee, type: m.type, map: m.map, slots: m.slots, size: sz, capacity: m.slots * sz, filled: joined.length, status: m.status, joined: !!mine, mine: mine ? { slot: mine.slot, pos: mine.pos } : null, seats: joined.map(j => ({ slot: j.slot, pos: j.pos, ign: j.ign, me: !!(u && j.uid === u.id) })), rankPrizes: m.rankPrizes || [], splitPrize: !!m.splitPrize, room: mine && m.status === 'upcoming' || mine && m.status === 'ongoing' ? (roomOpen(m) ? { id: m.roomId, pass: m.roomPass } : { hidden: true, showAt: m.time - m.roomShowMins * 6e4 }) : null, result: m.status === 'resulted' ? m.result : null };
+  return { bot: !!m.isBot, renameMax: RENAME_MAX, renameClose: m.time - RENAME_CLOSE_MS, mySeats: mySeats.map(j => ({ slot: j.slot, pos: j.pos, ign: j.ign || '', left: Math.max(0, RENAME_MAX - (j.renames || 0)) })), id: m.id, gameId: m.gameId, title: m.title, image: m.image, time: m.time, prize: m.prize, perKill: m.perKill, fee: m.fee, type: m.type, map: m.map, slots: m.slots, size: sz, capacity: m.slots * sz, filled: joined.length, status: m.status, joined: !!mine, mine: mine ? { slot: mine.slot, pos: mine.pos } : null, seats: joined.map(j => ({ slot: j.slot, pos: j.pos, ign: j.ign, bot: !!j.bot, me: !!(u && j.uid === u.id) })), rankPrizes: m.rankPrizes || [], splitPrize: !!m.splitPrize, room: mine && m.status === 'upcoming' || mine && m.status === 'ongoing' ? (roomOpen(m) ? { id: m.roomId, pass: m.roomPass } : { hidden: true, showAt: m.time - m.roomShowMins * 6e4 }) : null, result: m.status === 'resulted' ? m.result : null };
 };
 app.get('/api/matches', wrap(async (req, res) => {
   const u = (() => { try { return user(req); } catch { return null; } })();
@@ -407,13 +408,14 @@ app.get('/api/match/:id', wrap(async (req, res) => {
 app.get('/api/match/:id/joinings', wrap(async (req, res) => {
   const u = user(req), m = db.matches.find(x => x.id === req.params.id); if (!m) fail('Match not found', 404);
   const rows = db.joins.filter(j => j.matchId === m.id).sort((a, b) => (a.slot || 0) - (b.slot || 0) || (a.pos || 0) - (b.pos || 0))
-    .map(j => ({ team: j.slot || 0, pos: String.fromCharCode(65 + (j.pos || 0)), ign: j.ign || '', gid: j.gid || '', mine: j.uid === u.id }));
+    .map(j => ({ team: j.slot || 0, pos: String.fromCharCode(65 + (j.pos || 0)), ign: j.ign || '', gid: j.gid || '', mine: j.uid === u.id, bot: !!j.bot }));
   res.json({ id: m.id, title: m.title, rows });
 }));
 app.post('/api/join', wrap(async (req, res) => {
   const u = user(req);
   const m = db.matches.find(x => x.id === req.body.matchId);
   if (!m || m.status !== 'upcoming') fail('Match not available');
+  if (m.isBot) fail('This is a BOT match: only bots play in it');
   if (m.regDeadline && Date.now() > m.regDeadline) fail('Registration is closed');
   const sz = sizeOf(m);
   // seats: [{slot,pos,ign}] — in Duo/Squad one user can take 1..N seats of their team at once (the old single slot/pos/ign format still works)
@@ -458,6 +460,7 @@ app.post('/api/join', wrap(async (req, res) => {
 app.post('/api/change-slot', wrap(async (req, res) => {
   const u = user(req); const m = db.matches.find(x => x.id === req.body.matchId);
   if (!m || m.status !== 'upcoming') fail('Match not available');
+  if (m.isBot) fail('This is a BOT match: only bots play in it');
   const mine = db.joins.filter(j => j.matchId === m.id && j.uid === u.id); if (!mine.length) fail('Join the match first');
   const sz = sizeOf(m), slot = Math.floor(num(req.body.slot)), pos = Math.floor(num(req.body.pos));
   if (mine.length > 1) { // multi-seat: the whole team moves together to the new team (A, B, … stay the same)
@@ -471,6 +474,23 @@ app.post('/api/change-slot', wrap(async (req, res) => {
   }
   await save(); res.json({ ok: true });
 }));
+// Players may change their in-game name after joining: at most RENAME_MAX times per seat, until RENAME_CLOSE_MS before the match starts
+const RENAME_MAX = 3, RENAME_CLOSE_MS = 3 * 60e3;
+app.post('/api/rename', wrap(async (req, res) => {
+  const u = user(req); const m = db.matches.find(x => x.id === req.body.matchId);
+  if (!m || m.status !== 'upcoming') fail('Match not available');
+  if (m.isBot) fail('This is a BOT match');
+  if (Date.now() >= m.time - RENAME_CLOSE_MS) fail('Names are locked 3 minutes before the match starts');
+  const mine = db.joins.filter(j => j.matchId === m.id && j.uid === u.id); if (!mine.length) fail('Join the match first');
+  const j = mine.length === 1 ? mine[0] : mine.find(x => x.slot === Math.floor(num(req.body.slot)) && x.pos === Math.floor(num(req.body.pos)));
+  if (!j) fail('Choose which seat to rename');
+  const ign = String(req.body.ign || '').trim().replace(/\s+/g, ' ').slice(0, 30);
+  if (!ign) fail('In-game name required');
+  if (ign === j.ign) fail('This is already your name');
+  if ((j.renames || 0) >= RENAME_MAX) fail('You have used all ' + RENAME_MAX + ' name changes for this seat');
+  j.ign = ign; j.renames = (j.renames || 0) + 1;
+  await save(); res.json({ ok: true, ign, left: RENAME_MAX - j.renames });
+}));
 app.get('/api/my-matches', wrap(async (req, res) => {
   const u = user(req);
   const st = req.query.status || 'upcoming';
@@ -483,7 +503,8 @@ app.get('/api/leaderboard', wrap(async (req, res) => {
   const since = range === 'weekly' ? Date.now() - 7 * 864e5 : range === 'monthly' ? Date.now() - 30 * 864e5 : 0;
   const agg = {};
   db.txns.filter(t => t.type === 'prize' && t.at >= since).forEach(t => { agg[t.uid] = (agg[t.uid] || 0) + t.amt; });
-  const rows = Object.entries(agg).map(([id, w]) => ({ name: db.users[id]?.username || '?', win: w })).sort((a, b) => b.win - a.win).slice(0, 50);
+  const bw = {}; (db.botWins || []).filter(w => w.at >= since).forEach(w => { const o = bw[w.botId] = bw[w.botId] || { name: w.name, win: 0, bot: true }; o.win += w.amt; });
+  const rows = [...Object.entries(agg).map(([id, w]) => ({ name: db.users[id]?.username || '?', win: w })), ...Object.values(bw)].sort((a, b) => b.win - a.win).slice(0, 50); // bots carry bot:true
   res.json(rows);
 }));
 
@@ -718,7 +739,7 @@ app.post('/api/admin/game', wrap(async (req, res) => {
 app.delete('/api/admin/game/:id', wrap(async (req, res) => { admin(req); db.games = db.games.filter(g => g.id !== req.params.id); await save(); res.json({ ok: true }); }));
 app.get('/api/admin/matches', wrap(async (req, res) => {
   admin(req);
-  res.json(db.matches.slice().reverse().map(m => ({ ...m, size: sizeOf(m), players: db.joins.filter(j => j.matchId === m.id).map(j => ({ uid: j.uid, ign: j.ign, slot: j.slot, pos: j.pos, username: db.users[j.uid]?.username })) })));
+  res.json(db.matches.slice().reverse().map(m => ({ ...m, size: sizeOf(m), players: db.joins.filter(j => j.matchId === m.id).map(j => ({ uid: j.uid, ign: j.ign, slot: j.slot, pos: j.pos, username: db.users[j.uid]?.username || (j.bot ? ((db.bots.find(x => 'bot:' + x.id === j.uid) || {}).username || 'bot') : undefined), bot: !!j.bot })) })));
 }));
 app.post('/api/admin/match', wrap(async (req, res) => {
   admin(req);
@@ -726,18 +747,29 @@ app.post('/api/admin/match', wrap(async (req, res) => {
   const data = { gameId: b.gameId, title: String(b.title || ''), image: b.image || '', time: new Date(b.time).getTime() || Date.now(), prize: num(b.prize), perKill: num(b.perKill), fee: num(b.fee), type: b.type || 'Solo', map: b.map || '', slots: Math.max(1, Math.floor(num(b.slots, 20))),
     ...(b.regDeadline !== undefined ? { regDeadline: b.regDeadline ? new Date(b.regDeadline).getTime() || 0 : 0 } : {}),
     ...(b.roomShowMins !== undefined ? { roomShowMins: Math.max(0, Math.floor(num(b.roomShowMins))) } : {}), roomId: b.roomId || '', roomPass: b.roomPass || '', rankPrizes: (Array.isArray(b.rankPrizes) ? b.rankPrizes : []).map(x => num(x)).filter(x => x > 0).slice(0, 50), splitPrize: !!b.splitPrize };
+  const botFlag = b.isBot === undefined ? undefined : !!b.isBot;
+  const botIds = Array.isArray(b.botIds) ? [...new Set(b.botIds.map(String))].filter(id => db.bots.some(x => x.id === id)) : undefined;
+  let saved;
   if (b.id) { const m = db.matches.find(x => x.id === b.id); if (!m) fail('No match', 404);
-    const nsz = SZ[data.type] || 1;
-    if (db.joins.some(j => j.matchId === m.id && (j.slot > data.slots || j.pos >= nsz))) fail('Some players’ slots are outside the new setting — move or kick them first');
-    Object.assign(m, data); m.fullNotified = false; }
-  else db.matches.push({ id: uid(), status: 'upcoming', ...data });
-  await save(); res.json({ ok: true });
+    const willBot = botFlag === undefined ? !!m.isBot : botFlag, nsz = SZ[data.type] || 1;
+    if (willBot && db.joins.some(j => j.matchId === m.id && !isBotUid(j.uid))) fail('Real players already joined this match, so it cannot be a BOT match');
+    const capChanged = data.slots !== m.slots || nsz !== sizeOf(m);
+    if (m.isBot && (!willBot || (capChanged && m.status === 'upcoming'))) db.joins = db.joins.filter(j => !(j.matchId === m.id && isBotUid(j.uid))); // bots are seated again
+    else if (!willBot && db.joins.some(j => j.matchId === m.id && (j.slot > data.slots || j.pos >= nsz))) fail('Some players’ slots are outside the new setting — move or kick them first');
+    Object.assign(m, data); m.fullNotified = false; m.isBot = willBot;
+    if (botIds !== undefined) m.botIds = botIds;
+    if (!willBot) { delete m.botIds; delete m.botShort; delete m.isBot; }
+    saved = m; }
+  else { saved = { id: uid(), status: 'upcoming', ...data, ...(botFlag ? { isBot: true, botIds: botIds || [] } : {}) }; db.matches.push(saved); }
+  if (saved.isBot) fillBots(saved);
+  await save(); res.json({ ok: true, botShort: !!saved.botShort });
 }));
 app.post('/api/admin/match/:id/status', wrap(async (req, res) => {
   admin(req);
   const m = db.matches.find(x => x.id === req.params.id); if (!m) fail('No match', 404);
   if (!['upcoming', 'ongoing'].includes(m.status)) fail('Only upcoming or ongoing matches can be changed');
   if (['upcoming', 'ongoing'].includes(req.body.status)) m.status = req.body.status;
+  if (m.isBot && m.status === 'ongoing' && !m.ongoingAt) m.ongoingAt = Date.now();
   await save(); res.json({ ok: true });
 }));
 // Cancel and refund the exact entry fee to every joined user (the caller runs save())
@@ -774,6 +806,10 @@ function autoProcessMatches() {
   const now = Date.now(); let changed = 0;
   const before = db.matches.length; db.matches = db.matches.filter(m => !(m.status === 'cancelled' && m.autoCancelled)); changed += before - db.matches.length; // clear old auto-cancelled matches
   for (const m of db.matches.slice()) {
+    if (m.isBot) { // BOT match: bots fill it, it goes Ongoing by itself at start time (no refunds, no real money)
+      if (m.status === 'upcoming') { if (fillBots(m)) changed++; if (m.time && m.time <= now && !m.botShort) { m.status = 'ongoing'; m.ongoingAt = now; log('BOT match started: ' + m.title); changed++; } }
+      continue;
+    }
     if (m.status !== 'upcoming' || !m.time || m.time > now) continue;
     if (db.joins.filter(j => j.matchId === m.id).length >= m.slots * sizeOf(m)) continue; // full: the admin handles it
     const n = cancelAndRefund(m, 'The match did not fill up, so it was cancelled and your entry fee was refunded. A new match has been scheduled for the next date at the same time.');
@@ -897,10 +933,87 @@ app.post('/api/admin/autonotif', wrap(async (req, res) => {
 app.post('/api/admin/autonotif/:id/toggle', wrap(async (req, res) => { admin(req); const a = (db.autoNotifs || []).find(x => x.id === req.params.id); if (!a) fail('Not found', 404); a.active = !a.active; a.lastKey = ''; await save(); res.json({ ok: true, active: a.active }); }));
 app.delete('/api/admin/autonotif/:id', wrap(async (req, res) => { admin(req); db.autoNotifs = (db.autoNotifs || []).filter(x => x.id !== req.params.id); await save(); res.json({ ok: true }); }));
 app.post('/api/admin/schedules/run', wrap(async (req, res) => { admin(req); const created = runSchedules(); if (created) await save(); res.json({ ok: true, created }); }));
+
+// ====== BOTS: demo players made in the admin panel. They are always labelled BOT, only play in matches the admin marks as "BOT match",
+// never touch a wallet, and are never counted in the public landing stats. Real players and bots are never mixed in one match. ======
+const BOT_WAIT_MS = 15 * 60e3; // the admin publishes the BOT result 15 minutes after the match goes live
+const botSeed = a => { for (let i = a.length - 1; i > 0; i--) { const k = Math.floor(Math.random() * (i + 1)); [a[i], a[k]] = [a[k], a[i]]; } return a; };
+function fillBots(m) { // seat bots in the free seats of an upcoming BOT match; returns how many were added
+  if (!m.isBot || m.status !== 'upcoming') return 0;
+  const sz = sizeOf(m), cap = m.slots * sz, joined = db.joins.filter(j => j.matchId === m.id);
+  if (joined.some(j => !isBotUid(j.uid))) return 0; // safety: never mix
+  const taken = new Set(joined.map(j => j.uid)), occ = new Set(joined.map(j => j.slot + ':' + j.pos));
+  const pool = botSeed(db.bots.filter(b => b.active !== false && (!(m.botIds && m.botIds.length) || m.botIds.includes(b.id)) && !taken.has('bot:' + b.id)));
+  let added = 0;
+  for (let s = 1; s <= m.slots && pool.length; s++) for (let p = 0; p < sz && pool.length; p++) {
+    if (occ.has(s + ':' + p)) continue;
+    const b = pool.pop();
+    db.joins.push({ id: uid(), matchId: m.id, uid: 'bot:' + b.id, bot: true, ign: b.ign || b.username, gid: '', slot: s, pos: p, at: Date.now() }); added++;
+  }
+  m.botShort = joined.length + added < cap;
+  return added;
+}
+const BOT_NAME = /^[A-Za-z0-9_]{3,20}$/;
+const botTaken = (name, exceptId) => { const n = name.toLowerCase(); return Object.values(db.users).some(u => u.username.toLowerCase() === n) || db.bots.some(b => b.id !== exceptId && b.username.toLowerCase() === n); };
+const botBusy = b => db.joins.some(j => j.uid === 'bot:' + b.id && ['upcoming', 'ongoing'].includes((db.matches.find(m => m.id === j.matchId) || {}).status));
+app.get('/api/admin/bots', wrap(async (req, res) => { admin(req); res.json(db.bots.map(b => ({ ...b, busy: botBusy(b) }))); }));
+app.post('/api/admin/bot', wrap(async (req, res) => {
+  admin(req); const username = String(req.body.username || '').trim(), ign = String(req.body.ign || '').trim().slice(0, 30) || username;
+  if (!BOT_NAME.test(username)) fail('Bot username: 3-20 letters, numbers or _');
+  if (req.body.id) { const b = db.bots.find(x => x.id === req.body.id); if (!b) fail('Bot not found', 404); if (botTaken(username, b.id)) fail('Username already used'); b.username = username; b.ign = ign; }
+  else { if (botTaken(username)) fail('Username already used'); db.bots.push({ id: uid(), username, ign, active: true, earning: 0, kills: 0, wins: 0, matches: 0, at: Date.now() }); }
+  await save(); res.json({ ok: true });
+}));
+app.post('/api/admin/bots/bulk', wrap(async (req, res) => { // one bot per line: "username, joining name" (or "username | joining name"; joining name optional)
+  admin(req); const added = [], skipped = [];
+  String(req.body.text || '').split('\n').map(l => l.trim()).filter(Boolean).slice(0, 300).forEach(l => {
+    const [u, ...rest] = l.split(/[,|]/), username = (u || '').trim(), ign = rest.join(' ').trim().slice(0, 30) || username;
+    if (!BOT_NAME.test(username) || botTaken(username)) { skipped.push(username || l.slice(0, 20)); return; }
+    db.bots.push({ id: uid(), username, ign, active: true, earning: 0, kills: 0, wins: 0, matches: 0, at: Date.now() }); added.push(username);
+  });
+  log('Bots added: ' + added.length); await save(); res.json({ ok: true, added: added.length, skipped });
+}));
+app.post('/api/admin/bot/:id/toggle', wrap(async (req, res) => { admin(req); const b = db.bots.find(x => x.id === req.params.id); if (!b) fail('Bot not found', 404); b.active = !b.active; await save(); res.json({ ok: true, active: b.active }); }));
+app.delete('/api/admin/bot/:id', wrap(async (req, res) => {
+  admin(req); const b = db.bots.find(x => x.id === req.params.id); if (!b) fail('Bot not found', 404);
+  if (botBusy(b)) fail('This bot is in an upcoming or ongoing match. Remove it from the match first (or wait for the result)');
+  db.bots = db.bots.filter(x => x !== b); await save(); res.json({ ok: true });
+}));
+app.post('/api/admin/match/:id/bot-fill', wrap(async (req, res) => {
+  admin(req); const m = db.matches.find(x => x.id === req.params.id); if (!m || !m.isBot) fail('Not a BOT match', 404);
+  fillBots(m); const filled = db.joins.filter(j => j.matchId === m.id).length; await save(); res.json({ ok: true, filled, cap: m.slots * sizeOf(m), short: !!m.botShort });
+}));
+// BOT result: random order = random ranks (the first bot wins), kills are spread toward the top ranks, prizes follow the rank prizes / prize pool of the match
+app.post('/api/admin/match/:id/bot-result', wrap(async (req, res) => {
+  admin(req); const m = db.matches.find(x => x.id === req.params.id); if (!m) fail('No match', 404);
+  if (!m.isBot) fail('This is not a BOT match');
+  if (m.status === 'resulted') fail('Already resulted');
+  if (m.status !== 'ongoing') fail('The match is not ongoing yet');
+  const wait = (m.ongoingAt || 0) + BOT_WAIT_MS - Date.now();
+  if (wait > 0 && !req.body.force) fail('Result opens in ' + Math.ceil(wait / 6e4) + ' min (15 min after the match goes live)');
+  const per = new Map(); db.joins.filter(j => j.matchId === m.id && isBotUid(j.uid)).forEach(j => { if (!per.has(j.uid)) per.set(j.uid, j); });
+  const list = botSeed([...per.values()]); if (!list.length) fail('No bots in this match');
+  const n = list.length, kills = list.map(() => 0);
+  const total = n > 1 ? Math.max(1, Math.round((n - 1) * (0.55 + Math.random() * 0.4))) : 0;
+  const wts = list.map((_, i) => Math.pow(n - i, 1.6)), sum = wts.reduce((a, b) => a + b, 0);
+  for (let k = 0; k < total; k++) { let r = Math.random() * sum, i = 0; while (i < n - 1 && (r -= wts[i]) > 0) i++; kills[i]++; }
+  if (n > 1 && kills[0] === 0) kills[0] = 1;
+  const rp = i => (m.rankPrizes && m.rankPrizes.length) ? num(m.rankPrizes[i]) : (i === 0 ? num(m.prize) : 0);
+  m.result = list.map((j, i) => {
+    const b = db.bots.find(x => 'bot:' + x.id === j.uid), kp = kills[i] * num(m.perKill), amt = rp(i) + kp;
+    if (b) { b.matches++; b.kills += kills[i]; if (i === 0) b.wins++; if (amt > 0) { b.earning += amt; db.botWins.push({ botId: b.id, name: b.username, amt, at: Date.now(), matchId: m.id }); } }
+    return { uid: j.uid, username: b ? b.username : 'bot', ign: j.ign || '', slot: j.slot, pos: j.pos, rank: i + 1, kills: kills[i], prize: amt, rankPrize: rp(i), killPrize: kp, bot: true };
+  });
+  db.botWins = db.botWins.slice(-5000);
+  m.status = 'resulted'; m.resultAt = Date.now(); log('BOT result published: ' + m.title + ' (winner ' + m.result[0].username + ')');
+  await save(); res.json({ ok: true, winner: m.result[0].username });
+}));
+
 // results: [{uid, kills, prize}]
 app.post('/api/admin/match/:id/result', wrap(async (req, res) => {
   admin(req);
   const m = db.matches.find(x => x.id === req.params.id); if (!m) fail('No match', 404);
+  if (m.isBot) fail('This is a BOT match: use the BOT result button');
   if (m.status === 'resulted') fail('Already resulted');
   if (m.status === 'cancelled') fail('This match was cancelled and refunded');
   const rows = Array.isArray(req.body.results) ? req.body.results : [];
@@ -1008,7 +1121,7 @@ app.get('/api/stats', wrap(async (req, res) => {
 const maskN = n => String(n || 'Player'); // full username shown (same as the leaderboard)
 app.get('/api/trust', wrap(async (req, res) => {
   const pr = db.txns.filter(t => t.type === 'prize');
-  res.json({ players: Object.keys(db.users).length, matches: db.matches.filter(m => m.status === 'resulted').length, paid: Math.round(pr.reduce((a, t) => a + t.amt, 0)),
+  res.json({ players: Object.keys(db.users).length, matches: db.matches.filter(m => m.status === 'resulted' && !m.isBot).length, paid: Math.round(pr.reduce((a, t) => a + t.amt, 0)),
     upcoming: db.matches.filter(m => m.status === 'upcoming').length, withdrawn: Math.round(db.withdrawals.filter(w => w.status === 'approved').reduce((a, w) => a + (+(w.payout ?? w.amount) || 0), 0)),
     recent: pr.slice().sort((a, b) => b.at - a.at).slice(0, 10).map(t => ({ name: maskN(db.users[t.uid] && db.users[t.uid].username), amt: t.amt, title: String(t.note || '').replace(/^Winning: /, ''), at: t.at })),
     withdrawals: db.withdrawals.filter(w => w.status === 'approved').sort((a, b) => b.at - a.at).slice(0, 10).map(w => ({ name: maskN(w.username || (db.users[w.uid] && db.users[w.uid].username)), amt: w.payout ?? w.amount, at: w.at })) });
@@ -1016,10 +1129,10 @@ app.get('/api/trust', wrap(async (req, res) => {
 app.get('/api/results', wrap(async (req, res) => {
   const winners = rows => { const all = rows.slice().sort((x, y) => (x.rank || 99) - (y.rank || 99)), w = all.filter(r => num(r.prize) > 0); return (w.length ? w : all.slice(0, 3)).slice(0, 20); };
   res.json(db.matches.filter(m => m.status === 'resulted' && Array.isArray(m.result) && m.result.length && db.joins.some(j => j.matchId === m.id)).sort((a, b) => b.time - a.time).slice(0, 30)
-    .map(m => ({ id: m.id, title: m.title, type: m.type, map: m.map, time: m.time, prize: m.prize, rows: winners(m.result).map(r => ({ rank: r.rank, name: r.ign || maskN(r.username), kills: r.kills, prize: r.prize })) })));
+    .map(m => ({ id: m.id, bot: !!m.isBot, title: m.title, type: m.type, map: m.map, time: m.time, prize: m.prize, rows: winners(m.result).map(r => ({ rank: r.rank, name: r.ign || maskN(r.username), kills: r.kills, prize: r.prize, bot: !!r.bot })) })));
 }));
 app.get('/api/top-players', wrap(async (req, res) => {
-  user(req); res.json(Object.values(db.users).sort((a, b) => b.earning - a.earning).slice(0, 20).map(u => ({ name: u.username, earning: u.earning, kills: u.kills, matches: u.matches, avatar: u.avatar || 'a1' })));
+  user(req); res.json([...Object.values(db.users).map(u => ({ name: u.username, earning: u.earning, kills: u.kills, matches: u.matches, avatar: u.avatar || 'a1' })), ...db.bots.filter(b => b.earning > 0).map(b => ({ name: b.username, earning: b.earning, kills: b.kills, matches: b.matches, avatar: 'a1', bot: true }))].sort((a, b) => b.earning - a.earning).slice(0, 20));
 }));
 // ====== LIVE CHAT (WhatsApp-style support): one thread per user, stored in db.tickets (chat:true) ======
 const chatOf = (u, create) => {
